@@ -5,6 +5,7 @@ import Peer from "./peer.js";
 import {hasher, randomizer} from "./helper.js";
 
 const MAX_PUBLIC_ROOM_MEMBERS = 8;
+const PUBLIC_ROOM_TTL_MS = 24 * 60 * 60 * 1000;
 
 function isPublicRoomCapacityValid(maxMembers) {
     return Number.isInteger(maxMembers) && maxMembers >= 2 && maxMembers <= MAX_PUBLIC_ROOM_MEMBERS;
@@ -16,7 +17,7 @@ export default class PairDropWsServer {
         this._conf = conf
 
         this._rooms = {}; // { roomId: peers[] }
-        this._publicRoomLimits = new Map();
+        this._publicRooms = new Map();
 
         this._roomSecrets = {}; // { pairKey: roomSecret }
         this._keepAliveTimers = {};
@@ -258,13 +259,17 @@ export default class PairDropWsServer {
             publicRoomId = randomizer.getRandomString(5, true).toLowerCase();
         } while (this._rooms[publicRoomId]);
 
+        const roomSettings = { maxMembers, expiresAt: Date.now() + PUBLIC_ROOM_TTL_MS };
+        roomSettings.expiryTimer = setTimeout(() => this._expirePublicRoom(publicRoomId, roomSettings), PUBLIC_ROOM_TTL_MS).unref();
+        this._publicRooms.set(publicRoomId, roomSettings);
+
         this._send(sender, {
             type: 'public-room-created',
             roomId: publicRoomId,
             maxMembers: maxMembers
         });
 
-        this._joinPublicRoom(sender, publicRoomId, maxMembers);
+        this._joinPublicRoom(sender, publicRoomId);
     }
 
     _onJoinPublicRoom(sender, message) {
@@ -273,24 +278,33 @@ export default class PairDropWsServer {
             return;
         }
 
-        const { publicRoomId, createIfInvalid } = message;
-        const roomLimit = this._publicRoomLimits.get(publicRoomId);
-        if (typeof publicRoomId !== 'string' || !/^[a-z]{5}$/.test(publicRoomId) ||
-            (!roomLimit && (createIfInvalid !== true || this._rooms[publicRoomId]))) {
+        const { publicRoomId } = message;
+        const roomSettings = this._publicRooms.get(publicRoomId);
+        if (!roomSettings || Date.now() >= roomSettings.expiresAt) {
             this._send(sender, { type: 'public-room-id-invalid', publicRoomId: publicRoomId });
             return;
         }
 
         const room = this._rooms[publicRoomId];
-        // A saved limit is used only when the legacy reconnect flow recreates an empty room.
-        const restoredLimit = isPublicRoomCapacityValid(message.maxMembers) ? message.maxMembers : MAX_PUBLIC_ROOM_MEMBERS;
-        const maxMembers = roomLimit ?? restoredLimit;
-        if (room && !room[sender.id] && Object.keys(room).length >= maxMembers) {
+        if (room && !room[sender.id] && Object.keys(room).length >= roomSettings.maxMembers) {
             this._send(sender, { type: 'public-room-full' });
             return;
         }
 
-        this._joinPublicRoom(sender, publicRoomId, maxMembers);
+        this._joinPublicRoom(sender, publicRoomId);
+    }
+
+    _expirePublicRoom(roomId, roomSettings) {
+        if (this._publicRooms.get(roomId) !== roomSettings) return;
+
+        const members = Object.values(this._rooms[roomId] ?? {});
+        this._publicRooms.delete(roomId);
+        delete this._rooms[roomId];
+
+        for (const member of members) {
+            member.publicRoomId = null;
+            this._send(member, { type: 'public-room-expired', roomId });
+        }
     }
 
     _onLeavePublicRoom(sender) {
@@ -348,11 +362,10 @@ export default class PairDropWsServer {
         peer.addRoomSecret(roomSecret);
     }
 
-    _joinPublicRoom(peer, publicRoomId, maxMembers) {
+    _joinPublicRoom(peer, publicRoomId) {
         // prevent joining of 2 public rooms simultaneously
-        this._leavePublicRoom(peer);
+        if (peer.publicRoomId !== publicRoomId) this._leavePublicRoom(peer);
 
-        this._publicRoomLimits.set(publicRoomId, maxMembers);
         this._joinRoom(peer, 'public-id', publicRoomId);
 
         peer.publicRoomId = publicRoomId;
@@ -394,7 +407,10 @@ export default class PairDropWsServer {
 
         if (this._rooms[roomId]?.[peer.id] === peer) {
             this._leaveRoom(peer, 'public-id', roomId, disconnect);
-            if (!this._rooms[roomId]) this._publicRoomLimits.delete(roomId);
+            if (!this._rooms[roomId]) {
+                clearTimeout(this._publicRooms.get(roomId)?.expiryTimer);
+                this._publicRooms.delete(roomId);
+            }
         }
 
         peer.publicRoomId = null;
@@ -460,7 +476,7 @@ export default class PairDropWsServer {
             roomId: roomId
         };
         if (roomType === 'public-id') {
-            msg.maxMembers = this._publicRoomLimits.get(roomId);
+            msg.maxMembers = this._publicRooms.get(roomId).maxMembers;
         }
 
         this._send(peer, msg);

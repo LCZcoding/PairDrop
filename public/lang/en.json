@@ -138,6 +138,7 @@
         "public-room-full": "This public room is full.",
         "public-room-capacity-invalid": "Choose a member limit from 2 to 8.",
         "public-room-left": "Left public room {{publicRoomId}}",
+        "public-room-expired": "Public room {{publicRoomId}} has expired.",
         "copied-to-clipboard": "Copied to clipboard",
         "pair-url-copied-to-clipboard": "Link to pair this device copied to clipboard",
         "room-url-copied-to-clipboard": "Link to public room copied to clipboard",

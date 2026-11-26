@@ -159,6 +159,7 @@
         "ios-memory-limit": "向 iOS 发送文件 一次最多只能发送 200 MB",
         "rate-limit-join-key": "已达连接限制。请等待 10秒 后再试。",
         "public-room-left": "已退出公共房间 {{publicRoomId}}",
+        "public-room-expired": "公共房间 {{publicRoomId}} 已到期。",
         "copied-to-clipboard-error": "无法复制。请手动复制。",
         "public-room-id-invalid": "无效的房间号",
         "public-room-full": "房间已满",

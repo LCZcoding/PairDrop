@@ -17,7 +17,7 @@ class ServerConnection {
         Events.on('pair-device-cancel', _ => this.send({ type: 'pair-device-cancel' }));
 
         Events.on('create-public-room', e => this._onCreatePublicRoom(e.detail));
-        Events.on('join-public-room', e => this._onJoinPublicRoom(e.detail));
+        Events.on('join-public-room', e => this._onJoinPublicRoom(e.detail.roomId));
         Events.on('leave-public-room', _ => this._onLeavePublicRoom());
 
         Events.on('offline', _ => clearTimeout(this._reconnectTimer));
@@ -115,12 +115,12 @@ class ServerConnection {
         this.send({ type: 'create-public-room', maxMembers: maxMembers });
     }
 
-    _onJoinPublicRoom({ roomId, createIfInvalid, maxMembers }) {
+    _onJoinPublicRoom(roomId) {
         if (!this._isConnected()) {
-            setTimeout(() => this._onJoinPublicRoom({ roomId, createIfInvalid, maxMembers }), 1000);
+            setTimeout(() => this._onJoinPublicRoom(roomId), 1000);
             return;
         }
-        this.send({ type: 'join-public-room', publicRoomId: roomId, createIfInvalid: createIfInvalid, maxMembers: maxMembers });
+        this.send({ type: 'join-public-room', publicRoomId: roomId });
     }
 
     _onLeavePublicRoom() {
@@ -191,6 +191,9 @@ class ServerConnection {
                 break;
             case 'public-room-left':
                 Events.fire('public-room-left');
+                break;
+            case 'public-room-expired':
+                Events.fire('public-room-expired', msg.roomId);
                 break;
             case 'request':
             case 'header':
@@ -1003,6 +1006,7 @@ class PeersManager {
         // this device closes connection
         Events.on('room-secrets-deleted', e => this._onRoomSecretsDeleted(e.detail));
         Events.on('leave-public-room', e => this._onLeavePublicRoom(e.detail));
+        Events.on('public-room-expired', e => this._onLeavePublicRoom(e.detail));
 
         // peer closes connection
         Events.on('secret-room-deleted', e => this._onSecretRoomDeleted(e.detail));
