@@ -363,6 +363,20 @@ x-paper .dialog-title {
     --accent-color: var(--public-room-color);
 }
 
+#public-room-dialog .room-create {
+    gap: 8px;
+}
+
+#public-room-max-members {
+    min-height: 36px;
+    padding: 0 8px;
+    border: 1px solid var(--border-color);
+    border-radius: 4px;
+    background: var(--dialog-bg-color);
+    color: rgb(var(--text-color));
+    font: inherit;
+}
+
 #pair-device-dialog ::-moz-selection,
 #pair-device-dialog ::selection {
     color: black;

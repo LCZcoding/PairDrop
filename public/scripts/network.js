@@ -16,8 +16,8 @@ class ServerConnection {
         Events.on('pair-device-join', e => this._onPairDeviceJoin(e.detail));
         Events.on('pair-device-cancel', _ => this.send({ type: 'pair-device-cancel' }));
 
-        Events.on('create-public-room', _ => this._onCreatePublicRoom());
-        Events.on('join-public-room', e => this._onJoinPublicRoom(e.detail.roomId, e.detail.createIfInvalid));
+        Events.on('create-public-room', e => this._onCreatePublicRoom(e.detail));
+        Events.on('join-public-room', e => this._onJoinPublicRoom(e.detail));
         Events.on('leave-public-room', _ => this._onLeavePublicRoom());
 
         Events.on('offline', _ => clearTimeout(this._reconnectTimer));
@@ -107,20 +107,20 @@ class ServerConnection {
         this.send({ type: 'pair-device-join', pairKey: pairKey });
     }
 
-    _onCreatePublicRoom() {
+    _onCreatePublicRoom(maxMembers) {
         if (!this._isConnected()) {
             Events.fire('notify-user', Localization.getTranslation("notifications.online-requirement-public-room"));
             return;
         }
-        this.send({ type: 'create-public-room' });
+        this.send({ type: 'create-public-room', maxMembers: maxMembers });
     }
 
-    _onJoinPublicRoom(roomId, createIfInvalid) {
+    _onJoinPublicRoom({ roomId, createIfInvalid, maxMembers }) {
         if (!this._isConnected()) {
-            setTimeout(() => this._onJoinPublicRoom(roomId), 1000);
+            setTimeout(() => this._onJoinPublicRoom({ roomId, createIfInvalid, maxMembers }), 1000);
             return;
         }
-        this.send({ type: 'join-public-room', publicRoomId: roomId, createIfInvalid: createIfInvalid });
+        this.send({ type: 'join-public-room', publicRoomId: roomId, createIfInvalid: createIfInvalid, maxMembers: maxMembers });
     }
 
     _onLeavePublicRoom() {
@@ -180,8 +180,14 @@ class ServerConnection {
             case 'public-room-id-invalid':
                 Events.fire('public-room-id-invalid', msg.publicRoomId);
                 break;
+            case 'public-room-full':
+                Events.fire('notify-user', Localization.getTranslation('notifications.public-room-full'));
+                break;
+            case 'public-room-capacity-invalid':
+                Events.fire('notify-user', Localization.getTranslation('notifications.public-room-capacity-invalid'));
+                break;
             case 'public-room-created':
-                Events.fire('public-room-created', msg.roomId);
+                Events.fire('public-room-created', msg);
                 break;
             case 'public-room-left':
                 Events.fire('public-room-left');

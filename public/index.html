@@ -439,10 +439,27 @@
                     <div class="row center p-2">
                         <h2 class="dialog-title" data-i18n-key="dialogs.temporary-public-room-title" data-i18n-attrs="text"></h2>
                     </div>
-                    <div class="row center p-2">
+                    <div class="row center wrap p-2 room-create">
+                        <label for="public-room-max-members" data-i18n-key="dialogs.public-room-max-members" data-i18n-attrs="text"></label>
+                        <select id="public-room-max-members">
+                            <option value="2">2</option>
+                            <option value="3">3</option>
+                            <option value="4">4</option>
+                            <option value="5">5</option>
+                            <option value="6">6</option>
+                            <option value="7">7</option>
+                            <option value="8" selected>8</option>
+                        </select>
+                        <button class="btn btn-rounded btn-grey create-room" type="button" data-i18n-key="dialogs.create-public-room" data-i18n-attrs="text"></button>
+                    </div>
+                    <div class="row center p-2 room-invite" hidden>
                         <div class="column">
                             <div class="center key-qr-code pointer" data-i18n-key="dialogs.public-room-qr-code" data-i18n-attrs="title"></div>
                             <h1 class="center key" dir="ltr"></h1>
+                            <p class="font-subheading center text-center">
+                                <span data-i18n-key="dialogs.public-room-max-members" data-i18n-attrs="text"></span>
+                                <strong class="room-capacity"></strong>
+                            </p>
                             <p class="center text-center key-instructions">
                                 <span class="font-subheading" data-i18n-key="dialogs.input-room-id-on-another-device" data-i18n-attrs="text"></span>
                                 <span class="font-subheading" data-i18n-key="dialogs.scan-qr-code" data-i18n-attrs="text"></span>
@@ -470,7 +487,7 @@
                     <div class="center row-reverse btn-row wrap">
                         <div class="row-reverse wrap grow-2">
                             <button class="btn btn-rounded btn-grey" type="submit" data-i18n-key="dialogs.join" data-i18n-attrs="text" disabled></button>
-                            <button class="btn btn-rounded btn-grey leave-room" type="button" data-i18n-key="dialogs.leave" data-i18n-attrs="text"></button>
+                            <button class="btn btn-rounded btn-grey leave-room" type="button" data-i18n-key="dialogs.leave" data-i18n-attrs="text" hidden></button>
                         </div>
                         <button class="btn btn-rounded btn-grey" type="button" data-i18n-key="dialogs.close" data-i18n-attrs="text" close></button>
                     </div>
