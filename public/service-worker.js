@@ -1,4 +1,4 @@
-const cacheVersion = 'v1.11.2-5';
+const cacheVersion = 'v1.11.2-8';
 const cacheTitle = `pairdrop-cache-${cacheVersion}`;
 const relativePathsToCache = [
     './',

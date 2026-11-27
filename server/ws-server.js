@@ -20,6 +20,7 @@ export default class PairDropWsServer {
         this._publicRooms = new Map();
 
         this._roomSecrets = {}; // { pairKey: roomSecret }
+        this._connectedPeers = new Map();
         this._keepAliveTimers = {};
 
         this._wss = new WebSocketServer({ server });
@@ -27,7 +28,15 @@ export default class PairDropWsServer {
     }
 
     _onConnection(peer) {
-        peer.socket.on('message', message => this._onMessage(peer, message));
+        // A page reload reuses the peer ID. Retire the old socket before registering the new one.
+        const previous = this._connectedPeers.get(peer.id);
+        if (previous) this._disconnect(previous);
+        this._connectedPeers.set(peer.id, peer);
+
+        peer.socket.on('message', message => {
+            if (this._connectedPeers.get(peer.id) === peer) this._onMessage(peer, message);
+        });
+        peer.socket.on('close', () => this._disconnect(peer));
         peer.socket.onerror = e => console.error(e);
 
         this._keepAlive(peer);
@@ -146,6 +155,9 @@ export default class PairDropWsServer {
     }
 
     _disconnect(sender) {
+        if (this._connectedPeers.get(sender.id) !== sender) return;
+        this._connectedPeers.delete(sender.id);
+
         this._removePairKey(sender.pairKey);
         sender.pairKey = null;
 
@@ -514,8 +526,8 @@ export default class PairDropWsServer {
     }
 
     _leaveAllSecretRooms(peer, disconnect = false) {
-        for (let i=0; i<peer.roomSecrets.length; i++) {
-            this._leaveSecretRoom(peer, peer.roomSecrets[i], disconnect);
+        for (const roomSecret of [...peer.roomSecrets]) {
+            this._leaveSecretRoom(peer, roomSecret, disconnect);
         }
     }
 

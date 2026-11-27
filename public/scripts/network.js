@@ -760,6 +760,7 @@ class RTCPeer extends Peer {
 
     _openConnection() {
         this._conn = new RTCPeerConnection(this.rtcConfig);
+        this._pendingIceCandidates = [];
         this._conn.onicecandidate = e => this._onIceCandidate(e);
         this._conn.onicecandidateerror = e => this._onError(e);
         this._conn.onconnectionstatechange = _ => this._onConnectionStateChange();
@@ -797,23 +798,35 @@ class RTCPeer extends Peer {
 
     onServerMessage(message) {
         if (!this._conn) this._connect();
+        const connection = this._conn;
 
         if (message.sdp) {
-            this._conn
+            connection
                 .setRemoteDescription(message.sdp)
-                .then(_ => {
+                .then(async () => {
+                    if (this._conn !== connection || connection.signalingState === 'closed') return;
+                    for (const candidate of this._pendingIceCandidates.splice(0)) {
+                        await connection.addIceCandidate(candidate).catch(error => this._onError(error));
+                    }
                     if (message.sdp.type === 'offer') {
-                        return this._conn
+                        if (this._conn !== connection || connection.signalingState === 'closed') return;
+                        return connection
                             .createAnswer()
-                            .then(d => this._onDescription(d));
+                            .then(description => {
+                                if (this._conn === connection && connection.signalingState !== 'closed') {
+                                    this._onDescription(description);
+                                }
+                            });
                     }
                 })
                 .catch(e => this._onError(e));
         }
         else if (message.ice) {
-            this._conn
-                .addIceCandidate(new RTCIceCandidate(message.ice))
-                .catch(e => this._onError(e));
+            if (!connection.remoteDescription) {
+                this._pendingIceCandidates.push(message.ice);
+                return;
+            }
+            connection.addIceCandidate(message.ice).catch(e => this._onError(e));
         }
     }
 
@@ -884,17 +897,11 @@ class RTCPeer extends Peer {
     _onChannelClosed() {
         console.log('RTC: channel closed', this._peerId);
         Events.fire('peer-disconnected', this._peerId);
-        if (!this._isCaller) return;
-        this._connect(); // reopen the channel
     }
 
     _onConnectionStateChange() {
         console.log('RTC: state changed:', this._conn.connectionState);
         switch (this._conn.connectionState) {
-            case 'disconnected':
-                Events.fire('peer-disconnected', this._peerId);
-                this._onError('rtc connection disconnected');
-                break;
             case 'failed':
                 Events.fire('peer-disconnected', this._peerId);
                 this._onError('rtc connection failed');
@@ -1034,7 +1041,7 @@ class PeersManager {
 
     _onMessage(message) {
         const peerId = message.sender.id;
-        this.peers[peerId].onServerMessage(message);
+        this.peers[peerId]?.onServerMessage(message);
     }
 
     _refreshPeer(peerId, roomType, roomId) {
