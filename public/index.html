@@ -484,6 +484,19 @@
                             <p class="font-subheading center text-center" data-i18n-key="dialogs.enter-room-id-from-another-device" data-i18n-attrs="text"></p>
                         </div>
                     </div>
+                    <section class="room-members p-2" aria-labelledby="public-room-members-title" hidden>
+                        <h3 id="public-room-members-title" data-i18n-key="dialogs.public-room-members" data-i18n-attrs="text"></h3>
+                        <ul class="room-member-list" aria-live="polite"></ul>
+                    </section>
+                    <section class="room-chat p-2" aria-labelledby="public-room-chat-title" hidden>
+                        <h3 id="public-room-chat-title" data-i18n-key="dialogs.public-room-chat" data-i18n-attrs="text"></h3>
+                        <div class="room-chat-messages" role="log" aria-labelledby="public-room-chat-title"></div>
+                        <div class="room-chat-compose">
+                            <input type="text" class="textarea room-chat-input" maxlength="500" autocomplete="off"
+                                   data-i18n-key="dialogs.public-room-chat-input" data-i18n-attrs="aria-label">
+                            <button class="btn btn-rounded btn-grey room-chat-send" type="button" data-i18n-key="dialogs.send" data-i18n-attrs="text"></button>
+                        </div>
+                    </section>
                     <div class="center row-reverse btn-row wrap">
                         <div class="row-reverse wrap grow-2">
                             <button class="btn btn-rounded btn-grey" type="submit" data-i18n-key="dialogs.join" data-i18n-attrs="text" disabled></button>

@@ -19,6 +19,7 @@ class ServerConnection {
         Events.on('create-public-room', e => this._onCreatePublicRoom(e.detail));
         Events.on('join-public-room', e => this._onJoinPublicRoom(e.detail.roomId));
         Events.on('leave-public-room', _ => this._onLeavePublicRoom());
+        Events.on('public-room-chat-send', e => this.send({ type: 'public-room-chat-send', ...e.detail }));
 
         Events.on('offline', _ => clearTimeout(this._reconnectTimer));
         Events.on('online', _ => this._connect());
@@ -133,7 +134,7 @@ class ServerConnection {
 
     _onMessage(msg) {
         msg = JSON.parse(msg);
-        if (msg.type !== 'ping') console.log('WS receive:', msg);
+        if (msg.type !== 'ping' && msg.type !== 'public-room-chat') console.log('WS receive:', msg);
         switch (msg.type) {
             case 'ws-config':
                 this._setWsConfig(msg.wsConfig);
@@ -195,6 +196,12 @@ class ServerConnection {
             case 'public-room-expired':
                 Events.fire('public-room-expired', msg.roomId);
                 break;
+            case 'public-room-chat':
+                Events.fire('public-room-chat', msg);
+                break;
+            case 'public-room-chat-throttled':
+                Events.fire('notify-user', Localization.getTranslation('notifications.public-room-chat-throttled'));
+                break;
             case 'request':
             case 'header':
             case 'partition':
@@ -221,7 +228,7 @@ class ServerConnection {
 
     send(msg) {
         if (!this._isConnected()) return;
-        if (msg.type !== 'pong') console.log("WS send:", msg)
+        if (msg.type !== 'pong' && msg.type !== 'public-room-chat-send') console.log("WS send:", msg)
         this._socket.send(JSON.stringify(msg));
     }
 
