@@ -1053,6 +1053,7 @@ class PeersManager {
         Events.on('self-display-name-changed', e => this._notifyPeersDisplayNameChanged(e.detail));
         Events.on('notify-peer-display-name-changed', e => this._notifyPeerDisplayNameChanged(e.detail));
         Events.on('auto-accept-updated', e => this._onAutoAcceptUpdated(e.detail.roomSecret, e.detail.autoAccept));
+        Events.on('ws-connected', _ => this._onWsConnected());
         Events.on('ws-disconnected', _ => this._onWsDisconnected());
         Events.on('ws-relay', e => this._onWsRelay(e.detail));
         Events.on('ws-config', e => this._onWsConfig(e.detail));
@@ -1168,6 +1169,13 @@ class PeersManager {
 
     _webRtcSupported(peerId) {
         return this.peers[peerId].rtcSupported
+    }
+
+    _onWsConnected() {
+        // A new socket rejoins its rooms with new signaling roles. Keep only RTC peers with an open channel.
+        for (const [peerId, peer] of Object.entries(this.peers)) {
+            if (peer.rtcSupported && !peer._isConnected()) Events.fire('peer-disconnected', peerId);
+        }
     }
 
     _onWsDisconnected() {
