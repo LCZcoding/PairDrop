@@ -774,21 +774,28 @@ class RTCPeer extends Peer {
             ordered: true,
             reliable: true // Obsolete. See https://developer.mozilla.org/en-US/docs/Web/API/RTCDataChannel/reliable
         });
+        this._channel = channel;
         channel.onopen = e => this._onChannelOpened(e);
         channel.onerror = e => this._onError(e);
 
-        this._conn
-            .createOffer()
-            .then(d => this._onDescription(d))
+        this._sendOffer();
+    }
+
+    _sendOffer(options) {
+        const connection = this._conn;
+        connection
+            .createOffer(options)
+            .then(description => this._onDescription(connection, description))
             .catch(e => this._onError(e));
     }
 
-    _onDescription(description) {
-        // description.sdp = description.sdp.replace('b=AS:30', 'b=AS:1638400');
-        this._conn
+    _onDescription(connection, description) {
+        if (this._conn !== connection) return;
+        return connection
             .setLocalDescription(description)
-            .then(_ => this._sendSignal({ sdp: description }))
-            .catch(e => this._onError(e));
+            .then(() => {
+                if (this._conn === connection) this._sendSignal({ sdp: description });
+            });
     }
 
     _onIceCandidate(event) {
@@ -812,11 +819,7 @@ class RTCPeer extends Peer {
                         if (this._conn !== connection || connection.signalingState === 'closed') return;
                         return connection
                             .createAnswer()
-                            .then(description => {
-                                if (this._conn === connection && connection.signalingState !== 'closed') {
-                                    this._onDescription(description);
-                                }
-                            });
+                            .then(description => this._onDescription(connection, description));
                     }
                 })
                 .catch(e => this._onError(e));
@@ -831,6 +834,8 @@ class RTCPeer extends Peer {
     }
 
     _onChannelOpened(event) {
+        clearTimeout(this._iceRestartTimer);
+        this._iceRestartTimer = null;
         console.log('RTC: channel opened with', this._peerId);
         const channel = event.channel || event.target;
         channel.binaryType = 'arraybuffer';
@@ -883,40 +888,58 @@ class RTCPeer extends Peer {
     }
 
     _onPageHide() {
-        this._disconnect();
+        if (this._conn) this._disconnect();
     }
 
     _disconnect() {
-        if (this._conn && this._channel) {
-            this._channel.onclose = null;
-            this._channel.close();
-        }
         Events.fire('peer-disconnected', this._peerId);
+    }
+
+    _closeConnection() {
+        clearTimeout(this._iceRestartTimer);
+        if (this._channel) {
+            this._channel.onopen = null;
+            this._channel.onclose = null;
+        }
+        if (!this._conn) return;
+        const connection = this._conn;
+        this._conn = null;
+        connection.ondatachannel = null;
+        connection.onconnectionstatechange = null;
+        connection.oniceconnectionstatechange = null;
+        connection.onicecandidate = null;
+        connection.onicecandidateerror = null;
+        connection.close();
     }
 
     _onChannelClosed() {
         console.log('RTC: channel closed', this._peerId);
-        Events.fire('peer-disconnected', this._peerId);
+        this._disconnect();
     }
 
     _onConnectionStateChange() {
-        console.log('RTC: state changed:', this._conn.connectionState);
-        switch (this._conn.connectionState) {
-            case 'failed':
-                Events.fire('peer-disconnected', this._peerId);
-                this._onError('rtc connection failed');
-                break;
+        const { connectionState, iceConnectionState } = this._conn;
+        console.log('RTC: state changed:', connectionState);
+        if (connectionState !== 'failed') return;
+
+        const waitingForChannel = !this._channel || this._isConnecting();
+        if (iceConnectionState === 'failed' && this._roomIds['public-id'] && waitingForChannel) {
+            if (this._iceRestartTimer) return;
+            // Keep the answering peer available while the caller makes one ICE restart.
+            this._iceRestartTimer = setTimeout(() => {
+                this._onError('RTC: ICE restart timed out');
+                this._disconnect();
+            }, 15000);
+            if (this._isCaller) this._sendOffer({ iceRestart: true });
+            return;
         }
+
+        this._onError('rtc connection failed');
+        this._disconnect();
     }
 
     _onIceConnectionStateChange() {
-        switch (this._conn.iceConnectionState) {
-            case 'failed':
-                this._onError('ICE Gathering failed');
-                break;
-            default:
-                console.log('ICE Gathering', this._conn.iceConnectionState);
-        }
+        console.log('RTC: ICE connection state:', this._conn.iceConnectionState);
     }
 
     _onError(error) {
@@ -1160,9 +1183,8 @@ class PeersManager {
     _onPeerDisconnected(peerId) {
         const peer = this.peers[peerId];
         delete this.peers[peerId];
-        if (!peer || !peer._conn) return;
-        if (peer._channel) peer._channel.onclose = null;
-        peer._conn.close();
+        if (!peer?.rtcSupported) return;
+        peer._closeConnection();
         peer._busy = false;
         peer._roomIds = {};
     }
