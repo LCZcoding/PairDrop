@@ -38,6 +38,7 @@ conf.debugMode = process.env.DEBUG_MODE === "true";
 conf.port = process.env.PORT || 3000;
 
 conf.wsFallback = process.argv.includes('--include-ws-fallback') || process.env.WS_FALLBACK === "true";
+conf.publicRoomsOnly = process.env.PUBLIC_ROOMS_ONLY === "true";
 
 conf.rtcConfig = process.env.RTC_CONFIG && process.env.RTC_CONFIG !== "false"
     ? JSON.parse(fs.readFileSync(process.env.RTC_CONFIG, 'utf8'))
@@ -134,8 +135,8 @@ if (conf.signalingServer) {
         conf.signalingServer += "/";
     }
 
-    if (process.env.RTC_CONFIG || conf.wsFallback || conf.ipv6Localize) {
-        console.error("SIGNALING_SERVER cannot be used alongside WS_FALLBACK, RTC_CONFIG or IPV6_LOCALIZE as these " +
+    if (process.env.RTC_CONFIG || conf.wsFallback || conf.ipv6Localize || conf.publicRoomsOnly) {
+        console.error("SIGNALING_SERVER cannot be used alongside WS_FALLBACK, RTC_CONFIG, IPV6_LOCALIZE or PUBLIC_ROOMS_ONLY as these " +
             "configurations are specified by the signaling server.\n" +
             "To use this instance as the signaling server do not set SIGNALING_SERVER");
         process.exit(1);

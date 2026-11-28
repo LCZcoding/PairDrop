@@ -23,6 +23,16 @@ class PairDrop {
         this.registerServiceWorker();
 
         Events.on('beforeinstallprompt', e => this.onPwaInstallable(e));
+        Events.on('ws-config', e => {
+            if (!e.detail.publicRoomsOnly) return;
+            $('pair-device').hidden = true;
+            this.$headerEditPairedDevicesBtn.hidden = true;
+            this.$footerPairedDevicesBadge.hidden = true;
+            $$('.discovery-wrapper .badge-room-ip').hidden = true;
+            $$('x-no-peers [data-i18n-key="instructions.no-peers-subtitle"]').hidden = true;
+            this.headerUI.evaluateOverflowing();
+            Events.fire('evaluate-footer-badges');
+        });
 
         this.persistentStorage = new PersistentStorage();
         this.localization = new Localization();
