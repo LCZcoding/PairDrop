@@ -6,15 +6,6 @@ import {hasher, randomizer} from "./helper.js";
 
 const MAX_PUBLIC_ROOM_MEMBERS = 8;
 const PUBLIC_ROOM_TTL_MS = 24 * 60 * 60 * 1000;
-const nonPublicDiscoveryMessages = new Set([
-    'join-ip-room',
-    'room-secrets',
-    'room-secrets-deleted',
-    'pair-device-initiate',
-    'pair-device-join',
-    'pair-device-cancel',
-    'regenerate-room-secret'
-]);
 
 function isPublicRoomCapacityValid(maxMembers) {
     return Number.isInteger(maxMembers) && maxMembers >= 2 && maxMembers <= MAX_PUBLIC_ROOM_MEMBERS;
@@ -54,8 +45,7 @@ export default class PairDropWsServer {
             type: 'ws-config',
             wsConfig: {
                 rtcConfig: this._conf.rtcConfig,
-                wsFallback: this._conf.wsFallback,
-                publicRoomsOnly: this._conf.publicRoomsOnly
+                wsFallback: this._conf.wsFallback
             }
         });
 
@@ -77,8 +67,6 @@ export default class PairDropWsServer {
             console.warn("WS: Received JSON is malformed");
             return;
         }
-
-        if (this._conf.publicRoomsOnly && nonPublicDiscoveryMessages.has(message.type)) return;
 
         switch (message.type) {
             case 'disconnect':
@@ -148,9 +136,6 @@ export default class PairDropWsServer {
         const room = message.roomType === 'ip'
             ? sender.ip
             : message.roomId;
-
-        if (this._conf.publicRoomsOnly && (message.roomType !== 'public-id' ||
-            sender.publicRoomId !== room || this._rooms[room]?.[sender.id] !== sender)) return;
 
         // relay message to recipient
         if (message.to && Peer.isValidUuid(message.to) && this._rooms[room]) {

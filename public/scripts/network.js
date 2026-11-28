@@ -248,7 +248,6 @@ class ServerConnection {
                 if (!peerId) return;
                 console.log("successfully added peerId to localStorage");
 
-                if (this._wsConfig?.publicRoomsOnly) return;
                 // Only now join rooms
                 Events.fire('join-ip-room');
                 PersistentStorage.getAllRoomSecrets()
