@@ -1,10 +1,14 @@
+function updateTransferAvailability(label, ready) {
+    label.dataset.ready = String(ready);
+    label.textContent = Localization.getTranslation(ready ? 'workspace.ready-to-send' : 'workspace.waiting-to-send');
+}
+
 class PeersUI {
 
     constructor() {
         this.$xPeers = $$('x-peers');
         this.$xNoPeers = $$('x-no-peers');
         this.$xInstructions = $$('x-instructions');
-        this.$wsFallbackWarning = $('websocket-fallback');
 
         this.$sharePanel = $$('.shr-panel');
         this.$shareModeImageThumb = $$('.shr-panel .image-thumb');
@@ -17,6 +21,14 @@ class PeersUI {
         this.$shareModeEditBtn = $$('.shr-panel .edit-btn');
 
         this.peers = {};
+        this.scope = 'all';
+        this.$scopeButtons = [...document.querySelectorAll('.scope-options button')];
+        this.$scopeButtons.forEach(button => button.addEventListener('click', () => {
+            this.scope = button.dataset.scope;
+            this.$scopeButtons.forEach(option => option.setAttribute('aria-pressed', String(option === button)));
+            this._updateDeviceList();
+        }));
+        this._updateDeviceList();
 
         this.shareMode = {
             active: false,
@@ -26,7 +38,7 @@ class PeersUI {
         }
 
         Events.on('peer-joined', e => this._onPeerJoined(e.detail));
-        Events.on('peer-added', _ => this._evaluateOverflowingPeers());
+        Events.on('peer-added', _ => this._updateDeviceList());
         Events.on('peer-connected', e => this._onPeerConnected(e.detail.peerId, e.detail.connectionHash));
         Events.on('peer-disconnected', e => this._onPeerDisconnected(e.detail));
         Events.on('peers', e => this._onPeers(e.detail));
@@ -37,8 +49,6 @@ class PeersUI {
         Events.on('dragover', e => this._onDragOver(e));
         Events.on('dragleave', _ => this._onDragEnd());
         Events.on('dragend', _ => this._onDragEnd());
-        Events.on('resize', _ => this._evaluateOverflowingPeers());
-        Events.on('header-changed', _ => this._evaluateOverflowingPeers());
 
         Events.on('paste', e => this._onPaste(e));
         Events.on('activate-share-mode', e => this._activateShareMode(e.detail.files, e.detail.text));
@@ -50,25 +60,13 @@ class PeersUI {
 
         Events.on('peer-display-name-changed', e => this._onPeerDisplayNameChanged(e));
 
-        Events.on('ws-config', e => this._evaluateRtcSupport(e.detail))
-    }
-
-    _evaluateRtcSupport(wsConfig) {
-        if (wsConfig.wsFallback) {
-            this.$wsFallbackWarning.hidden = false;
-        }
-        else {
-            this.$wsFallbackWarning.hidden = true;
-            if (!window.isRtcSupported) {
-                alert(Localization.getTranslation("instructions.webrtc-requirement"));
-            }
-        }
+        if (!window.isRtcSupported) alert(Localization.getTranslation('instructions.webrtc-requirement'));
     }
 
     _changePeerDisplayName(peerId, displayName) {
         this.peers[peerId].name.displayName = displayName;
         const peerIdNode = $(peerId);
-        if (peerIdNode && displayName) peerIdNode.querySelector('.name').textContent = displayName;
+        if (peerIdNode) peerIdNode.ui.updateDisplayName();
         this._redrawPeerRoomTypes(peerId);
     }
 
@@ -127,22 +125,26 @@ class PeersUI {
 
         if (!peer || !peerNode) return;
 
-        peerNode.classList.remove('type-ip', 'type-secret', 'type-public-id', 'type-same-browser');
+        peerNode.classList.remove('type-ip', 'type-public-id', 'type-same-browser');
 
         if (peer._isSameBrowser()) {
             peerNode.classList.add(`type-same-browser`);
         }
 
-        Object.keys(peer._roomIds).forEach(roomType => peerNode.classList.add(`type-${roomType}`));
+        Object.keys(peer._roomIds).forEach(roomType => peerNode.classList.add('type-' + roomType));
+        this._updateDeviceList();
     }
 
-    _evaluateOverflowingPeers() {
-        if (this.$xPeers.clientHeight < this.$xPeers.scrollHeight) {
-            this.$xPeers.classList.add('overflowing');
+    _updateDeviceList() {
+        const peers = [...this.$xPeers.children];
+        let count = 0;
+        for (const peer of peers) {
+            peer.hidden = this.scope !== 'all' && !peer.classList.contains('type-' + this.scope);
+            if (!peer.hidden) count++;
         }
-        else {
-            this.$xPeers.classList.remove('overflowing');
-        }
+        $('device-count').textContent = count;
+        $$('.workspace-columns').hidden = count === 0;
+        $('filtered-empty').hidden = count > 0 || peers.length === 0;
     }
 
     _onPeers(msg) {
@@ -153,13 +155,9 @@ class PeersUI {
         // Remove peer from UI
         const $peer = $(peerId);
         if (!$peer) return;
+        $peer.ui.dispose();
         $peer.remove();
-        this._evaluateOverflowingPeers();
-
-        // If no peer is shown -> start background animation again
-        if ($$('x-peers:empty')) {
-            Events.fire('background-animation', {animate: true});
-        }
+        this._updateDeviceList();
 
     }
 
@@ -186,7 +184,7 @@ class PeersUI {
 
         this._onDragEnd();
 
-        if ($$('x-peer') && $$('x-peer').contains(e.target)) return; // dropped on peer
+        if (e.target.closest?.('x-peer')) return;
 
         let files = e.dataTransfer.files;
         let text = e.dataTransfer.getData("text");
@@ -223,6 +221,8 @@ class PeersUI {
     _onPaste(e) {
         // prevent send on paste when dialog is open
         if (this.shareMode.active || Dialog.anyDialogShown()) return;
+
+        if (e.target.closest?.('input, textarea, [contenteditable]')) return;
 
         e.preventDefault()
         let files = e.clipboardData.files;
@@ -360,8 +360,8 @@ class PeersUI {
 
         Events.off('share-mode-pointerdown', this._activateCallback);
 
-        const desktop = Localization.getTranslation("instructions.x-instructions_desktop");
-        const mobile = Localization.getTranslation("instructions.x-instructions_mobile");
+        const desktop = Localization.getTranslation("workspace.instructions_desktop");
+        const mobile = Localization.getTranslation("workspace.instructions_mobile");
 
         this.$xInstructions.setAttribute('desktop', desktop);
         this.$xInstructions.setAttribute('mobile', mobile);
@@ -423,49 +423,80 @@ class PeerUI {
         Events.fire('peer-added');
 
         // ShareMode
-        Events.on('share-mode-changed', e => this._onShareModeChanged(e.detail.active, e.detail.descriptor));
-
-        // Stop background animation
-        Events.fire('background-animation', {animate: false});
+        this.$shareModeChange = e => this._onShareModeChanged(e.detail.active, e.detail.descriptor);
+        this.$translationChange = () => {
+            this.updateDisplayName();
+            this._evaluateShareMode();
+        };
+        Events.on('share-mode-changed', this.$shareModeChange);
+        Events.on('translation-loaded', this.$translationChange);
     }
 
     html() {
-        let title= this._shareMode.active
-            ? Localization.getTranslation("peer-ui.click-to-send-share-mode", null, {descriptor: this._shareMode.descriptor})
-            : Localization.getTranslation("peer-ui.click-to-send");
-
         this.$el.innerHTML = `
-            <label class="column center pointer" title="${title}">
-                <input type="file" multiple/>
-                <x-icon>
-                    <div class="icon-wrapper" shadow="1">
-                        <svg class="icon"><use xlink:href="#"/></svg>
-                    </div>
-                    <div class="highlight-wrapper center">
-                        <div class="highlight highlight-room-ip" shadow="1"></div>
-                        <div class="highlight highlight-room-secret" shadow="1"></div>
-                        <div class="highlight highlight-room-public-id" shadow="1"></div>
-                    </div>
-                </x-icon>
-                <div class="progress">
-                  <div class="circle"></div>
-                  <div class="circle right"></div>
-                </div>
-                <div class="device-descriptor">
-                    <div class="name font-subheading"></div>
-                    <div class="device-name font-body2"></div>
-                    <div class="status font-body2"></div>
-                </div>
-            </label>`;
-
-        this.$el.querySelector('svg use').setAttribute('xlink:href', this._icon());
-        this.$el.querySelector('.name').textContent = this._displayName();
-        this.$el.querySelector('.device-name').textContent = this._deviceName();
+            <label class="peer-target">
+                <input type="file" multiple hidden>
+                <span class="peer-icon"><svg class="icon" aria-hidden="true"><use></use></svg></span>
+                <span class="peer-description">
+                    <span class="name"></span>
+                    <span class="device-identity"><span class="device-name"></span> · <bdi class="device-code"></bdi></span>
+                </span>
+            </label>
+            <div class="peer-sources">
+                <span class="source-ip" data-i18n-key="workspace.near" data-i18n-attrs="text"></span>
+                <span class="source-public-id" data-i18n-key="workspace.room" data-i18n-attrs="text"></span>
+            </div>
+            <div class="peer-actions" role="group">
+                <button type="button" class="peer-file">
+                    <svg class="icon" aria-hidden="true"><use href="#file"></use></svg>
+                    <span data-i18n-key="workspace.send-file" data-i18n-attrs="text"></span>
+                </button>
+                <button type="button" class="peer-text">
+                    <svg class="icon" aria-hidden="true"><use href="#workspace-text-icon"></use></svg>
+                    <span data-i18n-key="workspace.send-text" data-i18n-attrs="text"></span>
+                </button>
+                <button type="button" class="peer-share" data-i18n-key="workspace.send-shared" data-i18n-attrs="text" hidden></button>
+            </div>
+            <div class="peer-transfer">
+                <span class="status" aria-live="polite"></span>
+                <progress class="peer-progress" max="1" value="0"></progress>
+            </div>`;
 
         this.$label = this.$el.querySelector('label');
         this.$input = this.$el.querySelector('input');
+        this.$fileButton = this.$el.querySelector('.peer-file');
+        this.$textButton = this.$el.querySelector('.peer-text');
+        this.$shareButton = this.$el.querySelector('.peer-share');
+        this.$label.querySelector('use').setAttribute('href', this._icon());
+        this.$el.querySelector('.device-name').title = this._peer.name.deviceName;
+        this.$el.querySelector('.device-code').textContent = this._deviceCode();
+        this.updateDisplayName();
+        this.$el.querySelectorAll('[data-i18n-key]').forEach(element => Localization.translateElement(element));
+        this.$fileButton.addEventListener('click', () => this.$input.click());
+        this.$textButton.addEventListener('click', event => this._onRightClick(event));
+        this.$shareButton.addEventListener('click', event => this._sendSharedContent(event));
     }
 
+    updateDisplayName() {
+        this.$el.querySelector('.name').textContent = this._displayName();
+        this.$el.querySelector('.device-name').textContent = this._deviceName();
+        this.$el.querySelector('.peer-actions').setAttribute('aria-label', this._identifiedName());
+    }
+
+    _deviceCode() {
+        const code = this._peer.name.deviceCode;
+        return /^[2-9A-HJ-NP-Z]{6}$/.test(code) ? code : this._peer.id.slice(0, 6).toUpperCase();
+    }
+
+    _identifiedName() {
+        return [this._displayName(), this._deviceName(), this._deviceCode()].filter(Boolean).join(' · ');
+    }
+
+    dispose() {
+        Events.off('share-mode-changed', this.$shareModeChange);
+        Events.off('translation-loaded', this.$translationChange);
+        clearTimeout(this._touchTimer);
+    }
     addTypesToClassList() {
         if (this._peer._isSameBrowser()) {
             this.$el.classList.add(`type-same-browser`);
@@ -473,14 +504,12 @@ class PeerUI {
 
         Object.keys(this._peer._roomIds).forEach(roomType => this.$el.classList.add(`type-${roomType}`));
 
-        if (!this._peer.rtcSupported || !window.isRtcSupported) this.$el.classList.add('ws-peer');
     }
 
     _initDom() {
         this.$el = document.createElement('x-peer');
         this.$el.id = this._peer.id;
         this.$el.ui = this;
-        this.$el.classList.add('center');
 
         this.addTypesToClassList();
 
@@ -503,15 +532,17 @@ class PeerUI {
 
     _evaluateShareMode() {
         let title;
-        if (!this._shareMode.active) {
+        if (this._shareMode.active) {
+            title = Localization.getTranslation("peer-ui.click-to-send-share-mode", null, {descriptor: this._shareMode.descriptor});
+        } else {
             title = Localization.getTranslation("peer-ui.click-to-send");
-            this.$input.removeAttribute('disabled');
         }
-        else {
-            title =  Localization.getTranslation("peer-ui.click-to-send-share-mode", null, {descriptor: this._shareMode.descriptor});
-            this.$input.setAttribute('disabled', true);
-        }
+        this.$input.disabled = this._shareMode.active || this.$el.hasAttribute('status');
         this.$label.setAttribute('title', title);
+        this.$el.toggleAttribute('sharing', this._shareMode.active);
+        this.$fileButton.hidden = this._shareMode.active;
+        this.$textButton.hidden = this._shareMode.active;
+        this.$shareButton.hidden = !this._shareMode.active;
     }
 
     _createCallbacks() {
@@ -525,6 +556,10 @@ class PeerUI {
         this._callbackContextMenu = e => this._onRightClick(e);
         this._callbackTouchStart = e => this._onTouchStart(e);
         this._callbackTouchEnd = e => this._onTouchEnd(e);
+        this._callbackTouchCancel = () => {
+            clearTimeout(this._touchTimer);
+            this._touchTimer = null;
+        };
         this._callbackPointerDown = e => this._onPointerDown(e);
     }
 
@@ -544,6 +579,8 @@ class PeerUI {
             this.$el.addEventListener('contextmenu', this._callbackContextMenu);
             this.$el.addEventListener('touchstart', this._callbackTouchStart);
             this.$el.addEventListener('touchend', this._callbackTouchEnd);
+            this.$el.addEventListener('touchcancel', this._callbackTouchCancel);
+            this.$el.addEventListener('touchmove', this._callbackTouchCancel, {passive: true});
         }
         else {
             // Remove Events Normal Mode
@@ -556,6 +593,9 @@ class PeerUI {
             this.$el.removeEventListener('contextmenu', this._callbackContextMenu);
             this.$el.removeEventListener('touchstart', this._callbackTouchStart);
             this.$el.removeEventListener('touchend', this._callbackTouchEnd);
+            this.$el.removeEventListener('touchcancel', this._callbackTouchCancel);
+            this.$el.removeEventListener('touchmove', this._callbackTouchCancel);
+            this._callbackTouchCancel();
 
             // Add Events Share mode
             this.$el.addEventListener('pointerdown', this._callbackPointerDown);
@@ -563,7 +603,12 @@ class PeerUI {
     }
 
     _onPointerDown(e) {
-        // Prevents triggering of event twice on touch devices
+        if (e.target.closest('.peer-share')) return;
+        this._sendSharedContent(e);
+    }
+
+    _sendSharedContent(e) {
+        // Prevent duplicate activation on touch devices
         e.stopPropagation();
         e.preventDefault();
         Events.fire('share-mode-pointerdown', {
@@ -576,16 +621,13 @@ class PeerUI {
     }
 
     _deviceName() {
-        return this._peer.name.deviceName;
+        const type = (this._peer.name.device || this._peer.name).type;
+        const label = type === 'mobile' || type === 'tablet' ? type : 'computer';
+        return Localization.getTranslation('workspace.device-' + label);
     }
 
     _badgeClassName() {
-        const roomTypes = Object.keys(this._peer._roomIds);
-        return roomTypes.includes('secret')
-            ? 'badge-room-secret'
-            : roomTypes.includes('ip')
-                ? 'badge-room-ip'
-                : 'badge-room-public-id';
+        return this._peer._roomIds.ip ? 'badge-room-ip' : 'badge-room-public-id';
     }
 
     _icon() {
@@ -609,39 +651,32 @@ class PeerUI {
             files: files,
             to: this._peer.id
         });
-        $input.files = null; // reset input
+        $input.value = ''; // allow selecting the same file again
     }
 
     setProgress(progress, status) {
-        const $progress = this.$el.querySelector('.progress');
-        if (0.5 < progress && progress < 1) {
-            $progress.classList.add('over50');
-        }
-        else {
-            $progress.classList.remove('over50');
-        }
-        if (progress < 1) {
-            if (status !== this.currentStatus) {
-                let statusName = {
-                    "prepare": Localization.getTranslation("peer-ui.preparing"),
-                    "transfer": Localization.getTranslation("peer-ui.transferring"),
-                    "process": Localization.getTranslation("peer-ui.processing"),
-                    "wait": Localization.getTranslation("peer-ui.waiting")
-                }[status];
+        const $progress = this.$el.querySelector('.peer-progress');
+        const $status = this.$el.querySelector('.status');
+        const busy = progress < 1;
+        this.$input.disabled = busy || this._shareMode.active;
+        for (const button of [this.$fileButton, this.$textButton, this.$shareButton]) button.disabled = busy;
 
-                this.$el.setAttribute('status', status);
-                this.$el.querySelector('.status').innerText = statusName;
-                this.currentStatus = status;
-            }
-        }
-        else {
+        if (!busy) {
             this.$el.removeAttribute('status');
-            this.$el.querySelector('.status').innerHTML = '';
-            progress = 0;
+            $status.textContent = '';
+            $progress.value = 0;
             this.currentStatus = null;
+            return;
         }
-        const degrees = `rotate(${360 * progress}deg)`;
-        $progress.style.setProperty('--progress', degrees);
+
+        if (status !== this.currentStatus) {
+            const labels = {prepare: 'preparing', transfer: 'transferring', process: 'processing', wait: 'waiting'};
+            $status.textContent = Localization.getTranslation('peer-ui.' + labels[status]);
+            $progress.setAttribute('aria-label', $status.textContent);
+            this.$el.setAttribute('status', status);
+            this.currentStatus = status;
+        }
+        $progress.value = progress;
     }
 
     _onDrop(e) {
@@ -683,11 +718,12 @@ class PeerUI {
         e.preventDefault();
         Events.fire('text-recipient', {
             peerId: this._peer.id,
-            deviceName: e.target.closest('x-peer').querySelector('.name').innerText
+            deviceName: this._identifiedName()
         });
     }
 
     _onTouchStart(e) {
+        if (e.target.closest('button')) return;
         this._touchStart = Date.now();
         this._touchTimer = setTimeout(() => this._onTouchEnd(e), 610);
     }
@@ -700,7 +736,7 @@ class PeerUI {
             e.preventDefault();
             Events.fire('text-recipient', {
                 peerId: this._peer.id,
-                deviceName: e.target.closest('x-peer').querySelector('.name').innerText
+                deviceName: this._identifiedName()
             });
         }
         this._touchTimer = null;
@@ -881,7 +917,7 @@ class ReceiveDialog extends Dialog {
         this.$fileSize.innerText = this._formatFileSize(totalSize);
         this.$displayName.innerText = displayName;
         this.$displayName.title = connectionHash;
-        this.$displayName.classList.remove("badge-room-ip", "badge-room-secret", "badge-room-public-id");
+        this.$displayName.classList.remove("badge-room-ip", "badge-room-public-id");
         this.$displayName.classList.add(badgeClassName)
     }
 }
@@ -899,7 +935,7 @@ class ReceiveFileDialog extends ReceiveDialog {
     }
 
     async _onFilesReceived(peerId, files, imagesOnly, totalSize) {
-        const displayName = $(peerId).ui._displayName();
+        const displayName = $(peerId).ui._identifiedName();
         const connectionHash = $(peerId).ui._connectionHash;
         const badgeClassName = $(peerId).ui._badgeClassName();
 
@@ -941,6 +977,7 @@ class ReceiveFileDialog extends ReceiveDialog {
                 else {
                     let element = document.createElement(previewElement[mime]);
                     element.controls = true;
+                    if (mime === 'image') element.alt = Localization.getTranslation('workspace.received-image', 'alt');
                     element.onload = _ => {
                         this.$previewBox.appendChild(element);
                         resolve(true);
@@ -1107,6 +1144,7 @@ class ReceiveRequestDialog extends ReceiveDialog {
         this.$declineRequestBtn = this.$el.querySelector('#decline-request');
         this.$acceptRequestBtn.addEventListener('click', _ => this._respondToFileTransferRequest(true));
         this.$declineRequestBtn.addEventListener('click', _ => this._respondToFileTransferRequest(false));
+        $('dismiss-request').addEventListener('click', () => this._respondToFileTransferRequest(false));
 
         Events.on('files-transfer-request', e => this._onRequestFileTransfer(e.detail.request, e.detail.peerId))
         Events.on('keydown', e => this._onKeyDown(e));
@@ -1136,7 +1174,7 @@ class ReceiveRequestDialog extends ReceiveDialog {
     _showRequestDialog(request, peerId) {
         this.correspondingPeerId = peerId;
 
-        const displayName = $(peerId).ui._displayName();
+        const displayName = $(peerId).ui._identifiedName();
         const connectionHash = $(peerId).ui._connectionHash;
 
         const badgeClassName = $(peerId).ui._badgeClassName();
@@ -1146,6 +1184,7 @@ class ReceiveRequestDialog extends ReceiveDialog {
         if (request.thumbnailDataUrl && request.thumbnailDataUrl.substring(0, 22) === "data:image/jpeg;base64") {
             let element = document.createElement('img');
             element.src = request.thumbnailDataUrl;
+            element.alt = Localization.getTranslation('workspace.thumbnail', 'alt');
             this.$previewBox.appendChild(element)
         }
 
@@ -1302,380 +1341,6 @@ class InputKeyContainer {
     }
 }
 
-class PairDeviceDialog extends Dialog {
-    constructor() {
-        super('pair-device-dialog');
-        this.$pairDeviceHeaderBtn = $('pair-device');
-        this.$editPairedDevicesHeaderBtn = $('edit-paired-devices');
-        this.$footerInstructionsPairedDevices = $$('.discovery-wrapper .badge-room-secret');
-
-        this.$key = this.$el.querySelector('.key');
-        this.$qrCode = this.$el.querySelector('.key-qr-code');
-        this.$form = this.$el.querySelector('form');
-        this.$closeBtn = this.$el.querySelector('[close]')
-        this.$pairSubmitBtn = this.$el.querySelector('button[type="submit"]');
-
-        this.inputKeyContainer = new InputKeyContainer(
-            this.$el.querySelector('.input-key-container'),
-            /\d/,
-            () => this.$pairSubmitBtn.removeAttribute('disabled'),
-            () => this.$pairSubmitBtn.setAttribute('disabled', true),
-            () => this._submit()
-        );
-
-        this.$pairDeviceHeaderBtn.addEventListener('click', _ => this._pairDeviceInitiate());
-        this.$form.addEventListener('submit', e => this._onSubmit(e));
-        this.$closeBtn.addEventListener('click', _ => this._close());
-
-        Events.on('keydown', e => this._onKeyDown(e));
-        Events.on('ws-disconnected', _ => this.hide());
-        Events.on('pair-device-initiated', e => this._onPairDeviceInitiated(e.detail));
-        Events.on('pair-device-joined', e => this._onPairDeviceJoined(e.detail.peerId, e.detail.roomSecret));
-        Events.on('peers', e => this._onPeers(e.detail));
-        Events.on('peer-joined', e => this._onPeerJoined(e.detail));
-        Events.on('pair-device-join-key-invalid', _ => this._onPublicRoomJoinKeyInvalid());
-        Events.on('pair-device-canceled', e => this._onPairDeviceCanceled(e.detail));
-        Events.on('evaluate-number-room-secrets', _ => this._evaluateNumberRoomSecrets())
-        Events.on('secret-room-deleted', e => this._onSecretRoomDeleted(e.detail));
-        this.$el.addEventListener('paste', e => this._onPaste(e));
-        this.$qrCode.addEventListener('click', _ => this._copyPairUrl());
-
-        this.pairPeer = {};
-    }
-
-    _onKeyDown(e) {
-        if (!this.isShown()) return;
-
-        if (e.code === "Escape") {
-            // Timeout to prevent share mode from getting cancelled simultaneously
-            setTimeout(() => this._close(), 50);
-        }
-    }
-
-    _onPaste(e) {
-        e.preventDefault();
-        let pastedKey = e.clipboardData
-            .getData("Text")
-            .replace(/\D/g,'')
-            .substring(0, 6);
-        this.inputKeyContainer._onPaste(pastedKey);
-    }
-
-    _pairDeviceInitiate() {
-        Events.fire('pair-device-initiate');
-    }
-
-    _onPairDeviceInitiated(msg) {
-        this.pairKey = msg.pairKey;
-        this.roomSecret = msg.roomSecret;
-        this._setKeyAndQRCode();
-        this.inputKeyContainer._enableChars();
-        this.show();
-    }
-
-    _setKeyAndQRCode() {
-        this.$key.innerText = `${this.pairKey.substring(0,3)} ${this.pairKey.substring(3,6)}`
-
-        // Display the QR code for the url
-        const qr = new QRCode({
-            content: this._getPairUrl(),
-            width: 130,
-            height: 130,
-            padding: 1,
-            background: 'white',
-            color: 'rgb(18, 18, 18)',
-            ecl: "L",
-            join: true
-        });
-        this.$qrCode.innerHTML = qr.svg();
-    }
-
-    _getPairUrl() {
-        let url = new URL(location.href);
-        url.searchParams.append('pair_key', this.pairKey)
-        return url.href;
-    }
-
-    _copyPairUrl() {
-        navigator.clipboard.writeText(this._getPairUrl())
-            .then(_ => {
-                Events.fire('notify-user', Localization.getTranslation("notifications.pair-url-copied-to-clipboard"));
-            })
-            .catch(_ => {
-                Events.fire('notify-user', Localization.getTranslation("notifications.copied-to-clipboard-error"));
-            })
-    }
-
-    _onSubmit(e) {
-        e.preventDefault();
-        this._submit();
-    }
-
-    _submit() {
-        let inputKey = this.inputKeyContainer._getInputKey();
-        this._pairDeviceJoin(inputKey);
-    }
-
-    _pairDeviceJoin(pairKey) {
-        if (/^\d{6}$/g.test(pairKey)) {
-            Events.fire('pair-device-join', pairKey);
-            this.inputKeyContainer.focusLastChar();
-        }
-    }
-
-    _onPairDeviceJoined(peerId, roomSecret) {
-        // abort if peer is another tab on the same browser and remove room-type from gui
-        if (BrowserTabsConnector.peerIsSameBrowser(peerId)) {
-            this._cleanUp();
-            this.hide();
-
-            Events.fire('room-secrets-deleted', [roomSecret]);
-
-            Events.fire('notify-user', Localization.getTranslation("notifications.pairing-tabs-error"));
-            return;
-        }
-
-        // save pairPeer and wait for it to connect to ensure both devices have gotten the roomSecret
-        this.pairPeer = {
-            "peerId": peerId,
-            "roomSecret": roomSecret
-        };
-    }
-
-    _onPeers(message) {
-        message.peers.forEach(messagePeer => {
-            this._evaluateJoinedPeer(messagePeer.id, message.roomType, message.roomId);
-        });
-    }
-
-    _onPeerJoined(message) {
-        this._evaluateJoinedPeer(message.peer.id, message.roomType, message.roomId);
-    }
-
-    _evaluateJoinedPeer(peerId, roomType, roomId) {
-        const noPairPeerSaved = !Object.keys(this.pairPeer);
-
-        if (!peerId || !roomType || !roomId || noPairPeerSaved) return;
-
-        const samePeerId = peerId === this.pairPeer.peerId;
-        const sameRoomSecret = roomId === this.pairPeer.roomSecret;
-        const typeIsSecret = roomType === "secret";
-
-        if (!samePeerId || !sameRoomSecret || !typeIsSecret) return;
-
-        this._onPairPeerJoined(peerId, roomId);
-        this.pairPeer = {};
-    }
-
-    _onPairPeerJoined(peerId, roomSecret) {
-        // if devices are paired that are already connected we must save the names at this point
-        const $peer = $(peerId);
-        let displayName, deviceName;
-        if ($peer) {
-            displayName = $peer.ui._peer.name.displayName;
-            deviceName = $peer.ui._peer.name.deviceName;
-        }
-
-        PersistentStorage
-            .addRoomSecret(roomSecret, displayName, deviceName)
-            .then(_ => {
-                Events.fire('notify-user', Localization.getTranslation("notifications.pairing-success"));
-                this._evaluateNumberRoomSecrets();
-            })
-            .finally(() => {
-                this._cleanUp();
-                this.hide();
-            })
-            .catch(_ => {
-                Events.fire('notify-user', Localization.getTranslation("notifications.pairing-not-persistent"));
-                PersistentStorage.logBrowserNotCapable();
-            });
-    }
-
-    _onPublicRoomJoinKeyInvalid() {
-        Events.fire('notify-user', Localization.getTranslation("notifications.pairing-key-invalid"));
-    }
-
-    _close() {
-        this._pairDeviceCancel();
-    }
-
-    _pairDeviceCancel() {
-        this.hide();
-        this._cleanUp();
-        Events.fire('pair-device-cancel');
-    }
-
-    _onPairDeviceCanceled(pairKey) {
-        Events.fire('notify-user', Localization.getTranslation("notifications.pairing-key-invalidated", null, {key: pairKey}));
-    }
-
-    _cleanUp() {
-        this.roomSecret = null;
-        this.pairKey = null;
-        this.inputKeyContainer._cleanUp();
-        this.pairPeer = {};
-    }
-
-    _onSecretRoomDeleted(roomSecret) {
-        PersistentStorage
-            .deleteRoomSecret(roomSecret)
-            .then(_ => {
-                this._evaluateNumberRoomSecrets();
-            });
-    }
-
-    _evaluateNumberRoomSecrets() {
-        PersistentStorage
-            .getAllRoomSecrets()
-            .then(roomSecrets => {
-                if (roomSecrets.length > 0) {
-                    this.$editPairedDevicesHeaderBtn.removeAttribute('hidden');
-                    this.$footerInstructionsPairedDevices.removeAttribute('hidden');
-                }
-                else {
-                    this.$editPairedDevicesHeaderBtn.setAttribute('hidden', true);
-                    this.$footerInstructionsPairedDevices.setAttribute('hidden', true);
-                }
-                Events.fire('evaluate-footer-badges');
-            });
-    }
-}
-
-class EditPairedDevicesDialog extends Dialog {
-    constructor() {
-        super('edit-paired-devices-dialog');
-        this.$pairedDevicesWrapper = this.$el.querySelector('.paired-devices-wrapper');
-        this.$footerBadgePairedDevices = $$('.discovery-wrapper .badge-room-secret');
-
-        $('edit-paired-devices').addEventListener('click', _ => this._onEditPairedDevices());
-        this.$footerBadgePairedDevices.addEventListener('click', _ => this._onEditPairedDevices());
-
-        Events.on('peer-display-name-changed', e => this._onPeerDisplayNameChanged(e));
-        Events.on('keydown', e => this._onKeyDown(e));
-    }
-
-    _onKeyDown(e) {
-        if (!this.isShown()) return;
-
-        if (e.code === "Escape") {
-            this.hide();
-        }
-    }
-
-    async _initDOM() {
-        const pairedDeviceRemovedString = Localization.getTranslation("dialogs.paired-device-removed");
-        const unpairString = Localization.getTranslation("dialogs.unpair").toUpperCase();
-        const autoAcceptString = Localization.getTranslation("dialogs.auto-accept").toLowerCase();
-        const roomSecretsEntries = await PersistentStorage.getAllRoomSecretEntries();
-
-        roomSecretsEntries
-            .forEach(roomSecretsEntry => {
-                let $pairedDevice = document.createElement('div');
-                $pairedDevice.classList.add("paired-device");
-                $pairedDevice.setAttribute('placeholder', pairedDeviceRemovedString);
-
-                $pairedDevice.innerHTML = `
-                    <div class="display-name">
-                        <span class="fw">
-                            ${roomSecretsEntry.display_name}
-                        </span>
-                    </div>
-                    <div class="device-name">
-                        <span class="fw">
-                            ${roomSecretsEntry.device_name}
-                        </span>
-                    </div>
-                    <div class="button-wrapper row fw center wrap">
-                        <div class="center grow">
-                            <span class="center wrap">
-                                ${autoAcceptString}
-                            </span>
-                            <label class="auto-accept switch pointer m-1">
-                                <input type="checkbox" ${roomSecretsEntry.auto_accept ? "checked" : ""}>
-                                <div class="slider round"></div>
-                            </label>
-                        </div>
-                        <button class="btn grow" type="button">${unpairString}</button>
-                    </div>`
-
-                $pairedDevice
-                    .querySelector('input[type="checkbox"]')
-                    .addEventListener('click', e => {
-                        PersistentStorage
-                            .updateRoomSecretAutoAccept(roomSecretsEntry.secret, e.target.checked)
-                            .then(roomSecretsEntry => {
-                                Events.fire('auto-accept-updated', {
-                                    'roomSecret': roomSecretsEntry.entry.secret,
-                                    'autoAccept': e.target.checked
-                                });
-                            });
-                    });
-
-                $pairedDevice
-                    .querySelector('button')
-                    .addEventListener('click', e => {
-                        PersistentStorage
-                            .deleteRoomSecret(roomSecretsEntry.secret)
-                            .then(roomSecret => {
-                                Events.fire('room-secrets-deleted', [roomSecret]);
-                                Events.fire('evaluate-number-room-secrets');
-                                $pairedDevice.innerText = "";
-                            });
-                    })
-
-                this.$pairedDevicesWrapper.appendChild($pairedDevice)
-            })
-    }
-
-    hide() {
-        super.hide();
-        setTimeout(() => {
-            this.$pairedDevicesWrapper.innerHTML = ""
-        }, 300);
-    }
-
-    _onEditPairedDevices() {
-        this._initDOM()
-            .then(_ => {
-                this._evaluateOverflowing(this.$pairedDevicesWrapper);
-                this.show();
-            });
-    }
-
-    _clearRoomSecrets() {
-        PersistentStorage
-            .getAllRoomSecrets()
-            .then(roomSecrets => {
-                PersistentStorage
-                    .clearRoomSecrets()
-                    .finally(() => {
-                        Events.fire('room-secrets-deleted', roomSecrets);
-                        Events.fire('evaluate-number-room-secrets');
-                        Events.fire('notify-user', Localization.getTranslation("notifications.pairing-cleared"));
-                        this.hide();
-                    })
-            });
-    }
-
-    _onPeerDisplayNameChanged(e) {
-        const peerId = e.detail.peerId;
-        const peerNode = $(peerId);
-
-        if (!peerNode) return;
-
-        const peer = peerNode.ui._peer;
-
-        if (!peer || !peer._roomIds["secret"]) return;
-
-        PersistentStorage
-            .updateRoomSecretNames(peer._roomIds["secret"], peer.name.displayName, peer.name.deviceName)
-            .then(roomSecretEntry => {
-                console.log(`Successfully updated DisplayName and DeviceName for roomSecretEntry ${roomSecretEntry.key}`);
-            })
-    }
-}
-
 class PublicRoomDialog extends Dialog {
     constructor() {
         super('public-room-dialog');
@@ -1692,27 +1357,36 @@ class PublicRoomDialog extends Dialog {
         this.$members = this.$el.querySelector('.room-members');
         this.$memberList = this.$members.querySelector('.room-member-list');
         this._members = new Map();
-        this.$chat = this.$el.querySelector('.room-chat');
-        this.$chatMessages = this.$chat.querySelector('.room-chat-messages');
-        this.$chatInput = this.$chat.querySelector('.room-chat-input');
+        this.$startEntry = $('room-start-entry');
+        this.$currentRoom = $('room-start-current');
+        this.$currentRoomCode = $('room-start-current-code');
+        this.$startCreate = $('create-room-start');
+        this.$startJoin = $('join-room-start-button');
+        this.$startCode = $('room-code-start');
+        this.$recovery = $('room-direct-recovery');
+        this.$lanIP = $('room-lan-ip');
+
+        this.$startCreate.addEventListener('click', () => this._createPublicRoom());
+        $('join-room-start').addEventListener('submit', event => {
+            event.preventDefault();
+            this._joinPublicRoom(this.$startCode.value);
+        });
+        $('copy-room-start').addEventListener('click', () => this._copyShareRoomUrl());
+        $('copy-room-invite').addEventListener('click', () => this._copyShareRoomUrl());
+        $('room-details-start').addEventListener('click', () => this.show());
+        $('leave-room-start').addEventListener('click', () => this._leavePublicRoom());
+        $('retry-room-direct').addEventListener('click', () => Events.fire('retry-lan-connection'));
+        $('room-lan-ip-form').addEventListener('submit', event => this._applyLanAddress(event));
+        this.$lanIP.addEventListener('input', () => this.$lanIP.setCustomValidity(''));
         this.$joinSubmitBtn = this.$el.querySelector('button[type="submit"]');
         this.$headerBtnJoinPublicRoom = $('join-public-room');
-        this.$footerBadgePublicRoomDevices = $$('.discovery-wrapper .badge-room-public-id');
 
 
         this.$form.addEventListener('submit', e => this._onSubmit(e));
         this.$closeBtn.addEventListener('click', _ => this.hide());
         this.$leaveBtn.addEventListener('click', _ => this._leavePublicRoom())
         this.$createOptions.querySelector('.create-room').addEventListener('click', _ => this._createPublicRoom());
-        this.$chat.querySelector('.room-chat-send').addEventListener('click', _ => this._sendRoomChat());
-        this.$chatInput.addEventListener('keydown', e => {
-            if (e.key !== 'Enter' || e.isComposing) return;
-            e.preventDefault();
-            this._sendRoomChat();
-        });
-
         this.$headerBtnJoinPublicRoom.addEventListener('click', _ => this.show());
-        this.$footerBadgePublicRoomDevices.addEventListener('click', _ => this.show());
 
         this.inputKeyContainer = new InputKeyContainer(
             this.$el.querySelector('.input-key-container'),
@@ -1727,7 +1401,10 @@ class PublicRoomDialog extends Dialog {
         Events.on('peers', e => this._onPeers(e.detail));
         Events.on('peer-joined', e => this._onRoomMemberJoined(e.detail));
         Events.on('peer-left', e => this._onRoomMemberLeft(e.detail));
-        Events.on('public-room-chat', e => this._onRoomChat(e.detail));
+        Events.on('peer-added', () => this._renderRoomMembers());
+        Events.on('peer-disconnected', e => {
+            if (this._members.has(e.detail)) this._renderRoomMembers();
+        });
         Events.on('public-room-id-invalid', e => this._onPublicRoomIdInvalid(e.detail));
         Events.on('public-room-left', _ => this._onPublicRoomLeft());
         Events.on('public-room-expired', e => this._onPublicRoomLeft(e.detail, 'notifications.public-room-expired'));
@@ -1735,9 +1412,11 @@ class PublicRoomDialog extends Dialog {
         this.$qrCode.addEventListener('click', _ => this._copyShareRoomUrl());
 
         Events.on('ws-connected', _ => this._onWsConnected());
-        Events.on('ws-disconnected', _ => this._clearRoomMembers());
+        Events.on('ws-disconnected', () => {
+            this._setStartAvailability(false);
+            this._clearRoomMembers();
+        });
         Events.on('translation-loaded', _ => {
-            this.setFooterBadge();
             this._renderRoomMembers();
         });
     }
@@ -1751,7 +1430,6 @@ class PublicRoomDialog extends Dialog {
     }
 
     _onPaste(e) {
-        if (e.target === this.$chatInput) return;
         e.preventDefault();
         let pastedKey = e.clipboardData.getData("Text");
         this.inputKeyContainer._onPaste(pastedKey);
@@ -1762,39 +1440,15 @@ class PublicRoomDialog extends Dialog {
     }
 
     _onPublicRoomCreated({ roomId, maxMembers }) {
-        this._clearRoomChat();
         this._clearRoomMembers();
         this.roomId = roomId;
         this._setRoomCapacity(maxMembers);
 
         this._setKeyAndQrCode();
 
-        this.show();
+        if (this.isShown()) this.hide();
 
         sessionStorage.setItem('public_room_id', roomId);
-    }
-
-    _sendRoomChat() {
-        const text = this.$chatInput.value.trim();
-        if (this.roomId && text) Events.fire('public-room-chat-send', { roomId: this.roomId, text });
-    }
-
-    _onRoomChat({ roomId, senderId, name, text }) {
-        if (roomId !== this.roomId) return;
-        const entry = document.createElement('p');
-        entry.textContent = `${name}: ${text}`;
-        this.$chatMessages.appendChild(entry);
-        if (this.$chatMessages.childElementCount > 100) this.$chatMessages.firstElementChild.remove();
-        this.$chatMessages.scrollTop = this.$chatMessages.scrollHeight;
-
-        if (senderId === sessionStorage.getItem('peer_id') && this.$chatInput.value.trim() === text) {
-            this.$chatInput.value = '';
-        }
-    }
-
-    _clearRoomChat() {
-        this.$chatMessages.replaceChildren();
-        this.$chatInput.value = '';
     }
 
     _setRoomCapacity(maxMembers) {
@@ -1819,24 +1473,12 @@ class PublicRoomDialog extends Dialog {
             join: true
         });
         this.$qrCode.innerHTML = qr.svg();
-
-        this.setFooterBadge();
-    }
-
-    setFooterBadge() {
-        if (!this.roomId) return;
-
-        this.$footerBadgePublicRoomDevices.innerText = Localization.getTranslation("footer.public-room-devices", null, {
-            roomId: this.roomId.toUpperCase()
-        });
-        this.$footerBadgePublicRoomDevices.removeAttribute('hidden');
-
-        Events.fire('evaluate-footer-badges');
+        this._updateStartPanel();
     }
 
     _getShareRoomUrl() {
-        let url = new URL(location.href);
-        url.searchParams.append('room_id', this.roomId)
+        const url = new URL(getUrlWithoutArguments());
+        url.searchParams.set('room_id', this.roomId);
         return url.href;
     }
 
@@ -1850,7 +1492,36 @@ class PublicRoomDialog extends Dialog {
             })
     }
 
+    _setStartAvailability(ready) {
+        this.$startCreate.disabled = !ready;
+        this.$startJoin.disabled = !ready;
+        $('retry-room-direct').disabled = !ready;
+    }
+
+    _applyLanAddress(event) {
+        event.preventDefault();
+        const address = this.$lanIP.value.trim();
+        if (address && !isPrivateLanIPv4(address)) {
+            this.$lanIP.setCustomValidity(Localization.getTranslation('workspace.lan-address-invalid'));
+            this.$lanIP.reportValidity();
+            return;
+        }
+        if (!this.roomId) return;
+        const storageKey = LAN_IPV4_KEY_PREFIX + this.roomId;
+        if (address) sessionStorage.setItem(storageKey, address);
+        else sessionStorage.removeItem(storageKey);
+        Events.fire('retry-lan-connection');
+    }
+
+    _updateStartPanel() {
+        this.$startEntry.hidden = Boolean(this.roomId);
+        this.$currentRoom.hidden = !this.roomId;
+        this.$currentRoomCode.textContent = this.roomId?.toUpperCase() ?? '';
+        if (this.roomId) this.$startCode.value = '';
+    }
+
     _onWsConnected() {
+        this._setStartAvailability(true);
         const roomId = sessionStorage.getItem('public_room_id');
         if (roomId) this._joinPublicRoom(roomId);
     }
@@ -1866,7 +1537,7 @@ class PublicRoomDialog extends Dialog {
     }
 
     _joinPublicRoom(roomId) {
-        roomId = roomId.toLowerCase();
+        roomId = roomId.trim().toLowerCase();
         if (/^[a-z]{5}$/g.test(roomId)) {
             this.roomIdJoin = roomId;
 
@@ -1885,12 +1556,14 @@ class PublicRoomDialog extends Dialog {
         this._renderRoomMembers();
         if (!isJoinResponse) return;
 
-        if (message.roomId !== this.roomId) this._clearRoomChat();
+        const joinedNewRoom = message.roomId !== this.roomId;
+        if (joinedNewRoom && this.roomId) sessionStorage.removeItem(LAN_IPV4_KEY_PREFIX + this.roomId);
         this.roomId = message.roomId;
         this.roomIdJoin = null;
         sessionStorage.setItem('public_room_id', this.roomId);
+        this.$lanIP.value = sessionStorage.getItem(LAN_IPV4_KEY_PREFIX + this.roomId) || '';
         this._setKeyAndQrCode();
-        this.hide();
+        if (joinedNewRoom && this.isShown()) this.hide();
     }
 
     _onRoomMemberJoined({ roomType, roomId, peer }) {
@@ -1906,14 +1579,27 @@ class PublicRoomDialog extends Dialog {
 
     _renderRoomMembers() {
         const selfId = sessionStorage.getItem('peer_id');
+        let waiting = false;
         const entries = [...this._members.values()].map(member => {
             const entry = document.createElement('li');
-            const name = member.name.displayName;
-            const suffix = member.id === selfId ? ' ' + Localization.getTranslation('dialogs.public-room-member-you') : '';
-            entry.textContent = name + suffix;
+            const connected = $(member.id);
+            const name = document.createElement('span');
+            name.textContent = connected?.ui._displayName() ?? member.name.displayName;
+            entry.appendChild(name);
+            if (member.id === selfId) {
+                name.textContent += ' ' + Localization.getTranslation('dialogs.public-room-member-you');
+            } else {
+                if (!connected) waiting = true;
+                const status = document.createElement('span');
+                status.className = 'connection-status';
+                updateTransferAvailability(status, Boolean(connected));
+                entry.appendChild(status);
+            }
             return entry;
         });
         this.$memberList.replaceChildren(...entries);
+        this.$recovery.hidden = !waiting;
+        $$('x-no-peers').toggleAttribute('room-member-present', waiting);
     }
 
     _clearRoomMembers() {
@@ -1925,7 +1611,7 @@ class PublicRoomDialog extends Dialog {
         if (roomId === this.roomIdJoin) this.roomIdJoin = null;
         Events.fire('notify-user', Localization.getTranslation("notifications.public-room-id-invalid"));
         if (roomId === sessionStorage.getItem('public_room_id')) {
-            this._cleanUp();
+            this._cleanUp(roomId);
             if (this.isShown()) this.show();
         }
     }
@@ -1946,7 +1632,6 @@ class PublicRoomDialog extends Dialog {
         this.$roomInvite.hidden = !this.roomId;
         this.$leaveBtn.hidden = !this.roomId;
         this.$members.hidden = !this.roomId;
-        this.$chat.hidden = !this.roomId;
         this.inputKeyContainer._enableChars();
         super.show();
     }
@@ -1958,13 +1643,13 @@ class PublicRoomDialog extends Dialog {
 
     _cleanUp(roomId = this.roomId) {
         if (this.roomIdJoin === roomId) this.roomIdJoin = null;
+        if (roomId) sessionStorage.removeItem(LAN_IPV4_KEY_PREFIX + roomId);
+        this.$lanIP.value = '';
         this.roomId = null;
         this._clearRoomMembers();
-        this._clearRoomChat();
         this.inputKeyContainer._cleanUp();
         sessionStorage.removeItem('public_room_id');
-        this.$footerBadgePublicRoomDevices.setAttribute('hidden', true);
-        Events.fire('evaluate-footer-badges');
+        this._updateStartPanel();
     }
 }
 
@@ -2051,7 +1736,7 @@ class SendTextDialog extends Dialog {
     _onRecipient(peerId, deviceName) {
         this.correspondingPeerId = peerId;
         this.$peerDisplayName.innerText = deviceName;
-        this.$peerDisplayName.classList.remove("badge-room-ip", "badge-room-secret", "badge-room-public-id");
+        this.$peerDisplayName.classList.remove("badge-room-ip", "badge-room-public-id");
         this.$peerDisplayName.classList.add($(peerId).ui._badgeClassName());
 
         this.show();
@@ -2133,7 +1818,7 @@ class ReceiveTextDialog extends Dialog {
 
     _showReceiveTextDialog(text, peerId) {
         this.$displayName.innerText = $(peerId).ui._displayName();
-        this.$displayName.classList.remove("badge-room-ip", "badge-room-secret", "badge-room-public-id");
+        this.$displayName.classList.remove("badge-room-ip", "badge-room-public-id");
         this.$displayName.classList.add($(peerId).ui._badgeClassName());
 
         this.$text.innerText = text;

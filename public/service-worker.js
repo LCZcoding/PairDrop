@@ -1,10 +1,11 @@
-const cacheVersion = 'v1.11.2-10';
+const cacheVersion = 'v1.11.2-24';
 const cacheTitle = `pairdrop-cache-${cacheVersion}`;
 const relativePathsToCache = [
     './',
     'index.html',
     'manifest.json',
     'styles/styles-main.css',
+    'styles/workspace.css',
     'styles/styles-deferred.css',
     'scripts/browser-tabs-connector.js',
     'scripts/localization.js',

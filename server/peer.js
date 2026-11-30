@@ -1,7 +1,10 @@
 import crypto from "crypto";
 import parser from "ua-parser-js";
-import {animals, colors, uniqueNamesGenerator} from "unique-names-generator";
+import {uniqueNamesGenerator} from "unique-names-generator";
 import {cyrb53, hasher} from "./helper.js";
+
+const nicknameColors = ['青', '白', '墨', '赤', '金', '银', '灰', '蓝', '紫', '棕', '雪', '云', '竹', '雾', '星', '晨', '月', '松', '枫', '琥珀'];
+const nicknameAnimals = ['鹿', '雀', '狐', '鲸', '鸥', '燕', '兔', '猫', '熊', '鹤', '鹰', '鹭', '松鼠', '水獭', '海豚', '企鹅'];
 
 export default class Peer {
 
@@ -24,9 +27,8 @@ export default class Peer {
         this._setName(request);
 
         this.requestRate = 0;
-
-        this.roomSecrets = [];
-        this.pairKey = null;
+        this.signalWindowEnd = 0;
+        this.signalBytes = 0;
 
         this.publicRoomId = null;
     }
@@ -160,15 +162,17 @@ export default class Peer {
             deviceName = 'Unknown Device';
         }
 
+        const deviceCode = new URL(req.url, "http://server").searchParams.get('device_code');
+        const hasDeviceCode = /^[2-9A-HJ-NP-Z]{6}$/.test(deviceCode);
         const displayName = uniqueNamesGenerator({
             length: 2,
-            separator: ' ',
-            dictionaries: [colors, animals],
-            style: 'capital',
-            seed: cyrb53(this.id)
-        })
+            separator: '',
+            dictionaries: [nicknameColors, nicknameAnimals],
+            seed: cyrb53(hasDeviceCode ? deviceCode : this.id)
+        });
 
         this.name = {
+            ...(hasDeviceCode ? { deviceCode } : {}),
             model: ua.device.model,
             os: ua.os.name,
             browser: ua.browser.name,
@@ -192,17 +196,5 @@ export default class Peer {
 
     isPeerIdHashValid(peerId, peerIdHash) {
         return peerIdHash === hasher.hashCodeSalted(peerId);
-    }
-
-    addRoomSecret(roomSecret) {
-        if (!(roomSecret in this.roomSecrets)) {
-            this.roomSecrets.push(roomSecret);
-        }
-    }
-
-    removeRoomSecret(roomSecret) {
-        if (roomSecret in this.roomSecrets) {
-            delete this.roomSecrets[roomSecret];
-        }
     }
 }
