@@ -2,8 +2,6 @@ class PairDrop {
 
     constructor() {
         this.$headerNotificationBtn = $('notification');
-        this.$headerEditPairedDevicesBtn = $('edit-paired-devices');
-        this.$footerPairedDevicesBadge = $$('.discovery-wrapper .badge-room-secret');
         this.$headerInstallBtn = $('install');
 
         this.deferredStyles = [
@@ -27,7 +25,6 @@ class PairDrop {
         this.persistentStorage = new PersistentStorage();
         this.localization = new Localization();
         this.themeUI = new ThemeUI();
-        this.backgroundCanvas = new BackgroundCanvas();
         this.headerUI = new HeaderUI();
         this.centerUI = new CenterUI();
         this.footerUI = new FooterUI();
@@ -47,13 +44,10 @@ class PairDrop {
         await this.footerUI.showLoading();
 
         // Evaluate css shifting UI elements and fade in UI elements
-        await this.evaluatePermissionsAndRoomSecrets();
-        await this.headerUI.evaluateOverflowing();
+        await this.evaluateNotificationPermission();
         await this.headerUI.fadeIn();
-        await this.footerUI._evaluateFooterBadges();
         await this.footerUI.fadeIn();
         await this.centerUI.fadeIn();
-        await this.backgroundCanvas.fadeIn();
 
         // Load deferred assets
         console.log("Load deferred assets...");
@@ -92,17 +86,12 @@ class PairDrop {
         return e.preventDefault();
     }
 
-    async evaluatePermissionsAndRoomSecrets() {
+    async evaluateNotificationPermission() {
         // Check whether notification permissions have already been granted
         if ('Notification' in window && Notification.permission !== 'granted') {
             this.$headerNotificationBtn.removeAttribute('hidden');
         }
 
-        let roomSecrets = await PersistentStorage.getAllRoomSecrets();
-        if (roomSecrets.length > 0) {
-            this.$headerEditPairedDevicesBtn.removeAttribute('hidden');
-            this.$footerPairedDevicesBadge.removeAttribute('hidden');
-        }
     }
 
     loadDeferredAssets() {
@@ -172,8 +161,6 @@ class PairDrop {
         this.receiveRequestDialog = new ReceiveRequestDialog();
         this.sendTextDialog = new SendTextDialog();
         this.receiveTextDialog = new ReceiveTextDialog();
-        this.pairDeviceDialog = new PairDeviceDialog();
-        this.clearDevicesDialog = new EditPairedDevicesDialog();
         this.publicRoomDialog = new PublicRoomDialog();
         this.base64Dialog = new Base64Dialog();
         this.shareTextDialog = new ShareTextDialog();
@@ -194,11 +181,7 @@ class PairDrop {
         const hash = window.location.hash.substring(1);
 
         // evaluate url params
-        if (urlParams.has('pair_key')) {
-            const pairKey = urlParams.get('pair_key');
-            this.pairDeviceDialog._pairDeviceJoin(pairKey);
-        }
-        else if (urlParams.has('room_id')) {
+        if (urlParams.has('room_id')) {
             const roomId = urlParams.get('room_id');
             this.publicRoomDialog._joinPublicRoom(roomId);
         }
@@ -220,14 +203,8 @@ class PairDrop {
         else if (urlParams.has("file_handler")) {
             await this.webFileHandlersUI.evaluateLaunchQueue();
         }
-        else if (urlParams.has("init")) {
-            const init = urlParams.get("init");
-            if (init === "pair") {
-                this.pairDeviceDialog._pairDeviceInitiate();
-            }
-            else if (init === "public_room") {
-                this.publicRoomDialog._createPublicRoom();
-            }
+        else if (urlParams.get("init") === "public_room") {
+            this.publicRoomDialog._createPublicRoom();
         }
 
         // remove url params from url

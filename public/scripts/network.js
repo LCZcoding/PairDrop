@@ -1,25 +1,40 @@
+const LAN_IPV4_KEY_PREFIX = 'lan_ipv4:';
+
+function isPrivateLanIPv4(address) {
+    if (!/^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(address)) return false;
+    const octets = address.split('.').map(Number);
+    if (octets.some(value => value > 255)) return false;
+    const [first, second] = octets;
+    return first === 10 || (first === 172 && second >= 16 && second <= 31) ||
+        (first === 192 && second === 168) || (first === 169 && second === 254);
+}
+
+function withLanIPv4(candidate, address) {
+    if (!isPrivateLanIPv4(address)) return null;
+    const fields = candidate.trim().split(/\s+/);
+    if (fields[6] !== 'typ' || fields[7] !== 'host' || !/\.local\.?$/i.test(fields[4])) return null;
+    // Keep the browser's ICE port and priority, and add a separate numeric host candidate.
+    fields[0] = 'candidate:L' + fields[0].slice('candidate:'.length, 'candidate:'.length + 31);
+    fields[4] = address;
+    return fields.join(' ');
+}
+
 class ServerConnection {
 
     constructor() {
         Events.on('pagehide', _ => this._disconnect());
+        Events.on('retry-lan-connection', () => this._reconnect());
         Events.on(window.visibilityChangeEvent, _ => this._onVisibilityChange());
 
         if (navigator.connection) {
             navigator.connection.addEventListener('change', _ => this._reconnect());
         }
 
-        Events.on('room-secrets', e => this.send({ type: 'room-secrets', roomSecrets: e.detail }));
         Events.on('join-ip-room', _ => this.send({ type: 'join-ip-room'}));
-        Events.on('room-secrets-deleted', e => this.send({ type: 'room-secrets-deleted', roomSecrets: e.detail}));
-        Events.on('regenerate-room-secret', e => this.send({ type: 'regenerate-room-secret', roomSecret: e.detail}));
-        Events.on('pair-device-initiate', _ => this._onPairDeviceInitiate());
-        Events.on('pair-device-join', e => this._onPairDeviceJoin(e.detail));
-        Events.on('pair-device-cancel', _ => this.send({ type: 'pair-device-cancel' }));
 
         Events.on('create-public-room', e => this._onCreatePublicRoom(e.detail));
         Events.on('join-public-room', e => this._onJoinPublicRoom(e.detail.roomId));
         Events.on('leave-public-room', _ => this._onLeavePublicRoom());
-        Events.on('public-room-chat-send', e => this.send({ type: 'public-room-chat-send', ...e.detail }));
 
         Events.on('offline', _ => clearTimeout(this._reconnectTimer));
         Events.on('online', _ => this._connect());
@@ -63,11 +78,6 @@ class ServerConnection {
         })
     }
 
-    _setWsConfig(wsConfig) {
-        this._wsConfig = wsConfig;
-        Events.fire('ws-config', wsConfig);
-    }
-
     _connect() {
         clearTimeout(this._reconnectTimer);
         if (this._isConnected() || this._isConnecting() || this._isOffline()) return;
@@ -90,22 +100,6 @@ class ServerConnection {
         console.log('WS: server connected');
         Events.fire('ws-connected');
         if (this._isReconnect) Events.fire('notify-user', Localization.getTranslation("notifications.connected"));
-    }
-
-    _onPairDeviceInitiate() {
-        if (!this._isConnected()) {
-            Events.fire('notify-user', Localization.getTranslation("notifications.online-requirement-pairing"));
-            return;
-        }
-        this.send({ type: 'pair-device-initiate' });
-    }
-
-    _onPairDeviceJoin(pairKey) {
-        if (!this._isConnected()) {
-            setTimeout(() => this._onPairDeviceJoin(pairKey), 1000);
-            return;
-        }
-        this.send({ type: 'pair-device-join', pairKey: pairKey });
     }
 
     _onCreatePublicRoom(maxMembers) {
@@ -134,11 +128,8 @@ class ServerConnection {
 
     _onMessage(msg) {
         msg = JSON.parse(msg);
-        if (msg.type !== 'ping' && msg.type !== 'public-room-chat') console.log('WS receive:', msg);
+        if (msg.type !== 'ping') console.log('WS receive:', msg);
         switch (msg.type) {
-            case 'ws-config':
-                this._setWsConfig(msg.wsConfig);
-                break;
             case 'peers':
                 this._onPeers(msg);
                 break;
@@ -157,26 +148,8 @@ class ServerConnection {
             case 'display-name':
                 this._onDisplayName(msg);
                 break;
-            case 'pair-device-initiated':
-                Events.fire('pair-device-initiated', msg);
-                break;
-            case 'pair-device-joined':
-                Events.fire('pair-device-joined', msg);
-                break;
-            case 'pair-device-join-key-invalid':
-                Events.fire('pair-device-join-key-invalid');
-                break;
-            case 'pair-device-canceled':
-                Events.fire('pair-device-canceled', msg.pairKey);
-                break;
             case 'join-key-rate-limit':
                 Events.fire('notify-user', Localization.getTranslation("notifications.rate-limit-join-key"));
-                break;
-            case 'secret-room-deleted':
-                Events.fire('secret-room-deleted', msg.roomSecret);
-                break;
-            case 'room-secret-regenerated':
-                Events.fire('room-secret-regenerated', msg);
                 break;
             case 'public-room-id-invalid':
                 Events.fire('public-room-id-invalid', msg.publicRoomId);
@@ -196,39 +169,12 @@ class ServerConnection {
             case 'public-room-expired':
                 Events.fire('public-room-expired', msg.roomId);
                 break;
-            case 'public-room-chat':
-                Events.fire('public-room-chat', msg);
-                break;
-            case 'public-room-chat-throttled':
-                Events.fire('notify-user', Localization.getTranslation('notifications.public-room-chat-throttled'));
-                break;
-            case 'request':
-            case 'header':
-            case 'partition':
-            case 'partition-received':
-            case 'progress':
-            case 'files-transfer-response':
-            case 'file-transfer-complete':
-            case 'message-transfer-complete':
-            case 'text':
-            case 'display-name-changed':
-            case 'ws-chunk':
-                // ws-fallback
-                if (this._wsConfig.wsFallback) {
-                    Events.fire('ws-relay', JSON.stringify(msg));
-                }
-                else {
-                    console.log("WS receive: message type is for websocket fallback only but websocket fallback is not activated on this instance.")
-                }
-                break;
-            default:
-                console.error('WS receive: unknown message type', msg);
         }
     }
 
     send(msg) {
         if (!this._isConnected()) return;
-        if (msg.type !== 'pong' && msg.type !== 'public-room-chat-send') console.log("WS send:", msg)
+        if (msg.type !== 'pong') console.log("WS send:", msg)
         this._socket.send(JSON.stringify(msg));
     }
 
@@ -250,10 +196,6 @@ class ServerConnection {
 
                 // Only now join rooms
                 Events.fire('join-ip-room');
-                PersistentStorage.getAllRoomSecrets()
-                    .then(roomSecrets => {
-                        Events.fire('room-secrets', roomSecrets);
-                    });
             });
 
         Events.fire('display-name', msg);
@@ -268,6 +210,7 @@ class ServerConnection {
 
         let wsUrl = new URL(protocol + '://' + wsServerDomain + 'server');
 
+        wsUrl.searchParams.append('device_code', workspaceDeviceCode);
         wsUrl.searchParams.append('webrtc_supported', window.isRtcSupported ? 'true' : 'false');
 
         const peerId = sessionStorage.getItem('peer_id');
@@ -348,8 +291,6 @@ class Peer {
         this._filesQueue = [];
         this._busy = false;
 
-        // evaluate auto accept
-        this._evaluateAutoAccept();
     }
 
     sendJSON(message) {
@@ -363,56 +304,12 @@ class Peer {
         this.sendJSON({type: 'display-name-changed', displayName: displayName});
     }
 
-    _isSameBrowser() {
-        return BrowserTabsConnector.peerIsSameBrowser(this._peerId);
-    }
-
-    _isPaired() {
-        return !!this._roomIds['secret'];
-    }
-
-    _getPairSecret() {
-        return this._roomIds['secret'];
-    }
-
-    _regenerationOfPairSecretNeeded() {
-        return this._getPairSecret() && this._getPairSecret().length !== 256
-    }
-
     _getRoomTypes() {
         return Object.keys(this._roomIds);
     }
 
     _updateRoomIds(roomType, roomId) {
-        const roomTypeIsSecret = roomType === "secret";
-        const roomIdIsNotPairSecret = this._getPairSecret() !== roomId;
-
-        // if peer is another browser tab, peer is not identifiable with roomSecret as browser tabs share all roomSecrets
-        // -> do not delete duplicates and do not regenerate room secrets
-        if (!this._isSameBrowser()
-            && roomTypeIsSecret
-            && this._isPaired()
-            && roomIdIsNotPairSecret) {
-            // multiple roomSecrets with same peer -> delete old roomSecret
-            PersistentStorage
-                .deleteRoomSecret(this._getPairSecret())
-                .then(deletedRoomSecret => {
-                    if (deletedRoomSecret) console.log("Successfully deleted duplicate room secret with same peer: ", deletedRoomSecret);
-                });
-        }
-
         this._roomIds[roomType] = roomId;
-
-        if (!this._isSameBrowser()
-            &&  roomTypeIsSecret
-            &&  this._isPaired()
-            &&  this._regenerationOfPairSecretNeeded()
-            &&  this._isCaller) {
-            // increase security by initiating the increase of the roomSecret length
-            // from 64 chars (<v1.7.0) to 256 chars (v1.7.0+)
-            console.log('RoomSecret is regenerated to increase security')
-            Events.fire('regenerate-room-secret', this._getPairSecret());
-        }
     }
 
     _removeRoomType(roomType) {
@@ -422,31 +319,6 @@ class Peer {
             peerId: this._peerId,
             roomType: roomType
         });
-    }
-
-    _evaluateAutoAccept() {
-        if (!this._isPaired()) {
-            this._setAutoAccept(false);
-            return;
-        }
-
-        PersistentStorage
-            .getRoomSecretEntry(this._getPairSecret())
-            .then(roomSecretEntry => {
-                const autoAccept = roomSecretEntry
-                    ? roomSecretEntry.entry.auto_accept
-                    : false;
-                this._setAutoAccept(autoAccept);
-            })
-            .catch(_ => {
-                this._setAutoAccept(false);
-            });
-    }
-
-    _setAutoAccept(autoAccept) {
-        this._autoAccept = !this._isSameBrowser()
-            ? autoAccept
-            : false;
     }
 
     async requestFileTransfer(files) {
@@ -588,13 +460,6 @@ class Peer {
 
         this._requestPending = request;
 
-        if (this._autoAccept) {
-            // auto accept if set via Edit Paired Devices Dialog
-            this._respondToFileTransferRequest(true);
-            return;
-        }
-
-        // default behavior: show user transfer request
         Events.fire('files-transfer-request', {
             request: request,
             peerId: this._peerId
@@ -737,11 +602,10 @@ class Peer {
 
 class RTCPeer extends Peer {
 
-    constructor(serverConnection, isCaller, peerId, roomType, roomId, rtcConfig) {
+    constructor(serverConnection, isCaller, peerId, roomType, roomId) {
         super(serverConnection, isCaller, peerId, roomType, roomId);
 
         this.rtcSupported = true;
-        this.rtcConfig = rtcConfig
 
         if (!this._isCaller) return; // we will listen for a caller
         this._connect();
@@ -754,12 +618,16 @@ class RTCPeer extends Peer {
             this._openChannel();
         }
         else {
-            this._conn.ondatachannel = e => this._onChannelOpened(e);
+            this._conn.ondatachannel = ({ channel }) => {
+                this._channel = channel;
+                if (channel.readyState === 'open') this._onChannelOpened(channel);
+                else channel.onopen = () => this._onChannelOpened(channel);
+            };
         }
     }
 
     _openConnection() {
-        this._conn = new RTCPeerConnection(this.rtcConfig);
+        this._conn = new RTCPeerConnection({ iceServers: [] });
         this._pendingIceCandidates = [];
         this._conn.onicecandidate = e => this._onIceCandidate(e);
         this._conn.onicecandidateerror = e => this._onError(e);
@@ -775,7 +643,7 @@ class RTCPeer extends Peer {
             reliable: true // Obsolete. See https://developer.mozilla.org/en-US/docs/Web/API/RTCDataChannel/reliable
         });
         this._channel = channel;
-        channel.onopen = e => this._onChannelOpened(e);
+        channel.onopen = () => this._onChannelOpened(channel);
         channel.onerror = e => this._onError(e);
 
         this._sendOffer();
@@ -794,13 +662,23 @@ class RTCPeer extends Peer {
         return connection
             .setLocalDescription(description)
             .then(() => {
-                if (this._conn === connection) this._sendSignal({ sdp: description });
+                if (this._conn !== connection) return;
+                const { type, sdp } = connection.localDescription;
+                this._sendSignal({ sdp: { type, sdp } });
             });
     }
 
     _onIceCandidate(event) {
-        if (!event.candidate) return;
-        this._sendSignal({ ice: event.candidate });
+        if (!event.candidate?.candidate) return;
+        const { candidate, sdpMid, sdpMLineIndex, usernameFragment } = event.candidate;
+        const ice = { candidate, sdpMid, sdpMLineIndex, usernameFragment };
+        this._sendSignal({ ice });
+
+        const roomId = this._roomIds['public-id'];
+        if (roomId) {
+            const alternative = withLanIPv4(candidate, sessionStorage.getItem(LAN_IPV4_KEY_PREFIX + roomId) || '');
+            if (alternative) this._sendSignal({ ice: { ...ice, candidate: alternative } });
+        }
     }
 
     onServerMessage(message) {
@@ -833,11 +711,11 @@ class RTCPeer extends Peer {
         }
     }
 
-    _onChannelOpened(event) {
+    _onChannelOpened(channel) {
+        if (this._channel !== channel || channel.readyState !== 'open') return;
         clearTimeout(this._iceRestartTimer);
         this._iceRestartTimer = null;
         console.log('RTC: channel opened with', this._peerId);
-        const channel = event.channel || event.target;
         channel.binaryType = 'arraybuffer';
         channel.onmessage = e => this._onMessage(e.data);
         channel.onclose = _ => this._onChannelClosed();
@@ -900,6 +778,7 @@ class RTCPeer extends Peer {
         if (this._channel) {
             this._channel.onopen = null;
             this._channel.onclose = null;
+            this._channel = null;
         }
         if (!this._conn) return;
         const connection = this._conn;
@@ -952,10 +831,11 @@ class RTCPeer extends Peer {
     }
 
     _sendSignal(signal) {
+        const roomType = this._roomIds['public-id'] ? 'public-id' : 'ip';
         signal.type = 'signal';
         signal.to = this._peerId;
-        signal.roomType = this._getRoomTypes()[0];
-        signal.roomId = this._roomIds[this._getRoomTypes()[0]];
+        signal.roomType = roomType;
+        signal.roomId = this._roomIds[roomType];
         this._server.send(signal);
     }
 
@@ -983,48 +863,6 @@ class RTCPeer extends Peer {
     }
 }
 
-class WSPeer extends Peer {
-
-    constructor(serverConnection, isCaller, peerId, roomType, roomId) {
-        super(serverConnection, isCaller, peerId, roomType, roomId);
-
-        this.rtcSupported = false;
-
-        if (!this._isCaller) return; // we will listen for a caller
-        this._sendSignal();
-    }
-
-    _send(chunk) {
-        this.sendJSON({
-            type: 'ws-chunk',
-            chunk: arrayBufferToBase64(chunk)
-        });
-    }
-
-    sendJSON(message) {
-        message.to = this._peerId;
-        message.roomType = this._getRoomTypes()[0];
-        message.roomId = this._roomIds[this._getRoomTypes()[0]];
-        this._server.send(message);
-    }
-
-    _sendSignal(connected = false) {
-        this.sendJSON({type: 'signal', connected: connected});
-    }
-
-    onServerMessage(message) {
-        this._peerId = message.sender.id;
-        Events.fire('peer-connected', {peerId: message.sender.id, connectionHash: this.getConnectionHash()})
-        if (message.connected) return;
-        this._sendSignal(true);
-    }
-
-    getConnectionHash() {
-        // Todo: implement SubtleCrypto asymmetric encryption and create connectionHash from public keys
-        return "";
-    }
-}
-
 class PeersManager {
 
     constructor(serverConnection) {
@@ -1041,69 +879,41 @@ class PeersManager {
         Events.on('peer-disconnected', e => this._onPeerDisconnected(e.detail));
 
         // this device closes connection
-        Events.on('room-secrets-deleted', e => this._onRoomSecretsDeleted(e.detail));
         Events.on('leave-public-room', e => this._onLeavePublicRoom(e.detail));
         Events.on('public-room-expired', e => this._onLeavePublicRoom(e.detail));
 
-        // peer closes connection
-        Events.on('secret-room-deleted', e => this._onSecretRoomDeleted(e.detail));
-
-        Events.on('room-secret-regenerated', e => this._onRoomSecretRegenerated(e.detail));
         Events.on('display-name', e => this._onDisplayName(e.detail.displayName));
         Events.on('self-display-name-changed', e => this._notifyPeersDisplayNameChanged(e.detail));
         Events.on('notify-peer-display-name-changed', e => this._notifyPeerDisplayNameChanged(e.detail));
-        Events.on('auto-accept-updated', e => this._onAutoAcceptUpdated(e.detail.roomSecret, e.detail.autoAccept));
         Events.on('ws-connected', _ => this._onWsConnected());
-        Events.on('ws-disconnected', _ => this._onWsDisconnected());
-        Events.on('ws-relay', e => this._onWsRelay(e.detail));
-        Events.on('ws-config', e => this._onWsConfig(e.detail));
-    }
-
-    _onWsConfig(wsConfig) {
-        this._wsConfig = wsConfig;
     }
 
     _onMessage(message) {
-        const peerId = message.sender.id;
-        this.peers[peerId]?.onServerMessage(message);
-    }
-
-    _refreshPeer(peerId, roomType, roomId) {
-        if (!this._peerExists(peerId)) return false;
-
-        const peer = this.peers[peerId];
-        const roomTypesDiffer = Object.keys(peer._roomIds)[0] !== roomType;
-        const roomIdsDiffer = peer._roomIds[roomType] !== roomId;
-
-        // if roomType or roomId for roomType differs peer is already connected
-        // -> only update roomSecret and reevaluate auto accept
-        if (roomTypesDiffer || roomIdsDiffer) {
-            peer._updateRoomIds(roomType, roomId);
-            peer._evaluateAutoAccept();
-
-            return true;
-        }
-
-        peer.refresh();
-
-        return true;
+        const peer = this.peers[message.sender.id];
+        if (!peer) return;
+        if (message.roomType === 'public-id' && message.roomId !== peer._roomIds['public-id']) return;
+        if (message.roomType === 'ip' && peer._roomIds['public-id'] && !peer._isConnected()) return;
+        peer.onServerMessage(message);
     }
 
     _createOrRefreshPeer(isCaller, peerId, roomType, roomId, rtcSupported) {
-        if (this._peerExists(peerId)) {
-            this._refreshPeer(peerId, roomType, roomId);
+        if (!window.isRtcSupported || !rtcSupported) return;
+
+        const peer = this.peers[peerId];
+        if (!peer) {
+            this.peers[peerId] = new RTCPeer(this._server, isCaller, peerId, roomType, roomId);
             return;
         }
 
-        if (window.isRtcSupported && rtcSupported) {
-            this.peers[peerId] = new RTCPeer(this._server, isCaller, peerId, roomType, roomId, this._wsConfig.rtcConfig);
-        }
-        else if (this._wsConfig.wsFallback) {
-            this.peers[peerId] = new WSPeer(this._server, isCaller, peerId, roomType, roomId);
-        }
-        else {
-            console.warn("Websocket fallback is not activated on this instance.\n" +
-                "Activate WebRTC in this browser or ask the admin of this instance to activate the websocket fallback.")
+        const joinedNewRoom = roomType === 'public-id' && peer._roomIds[roomType] !== roomId;
+        peer._updateRoomIds(roomType, roomId);
+        if (joinedNewRoom && !peer._isConnected()) {
+            peer._closeConnection();
+            const replacement = new RTCPeer(this._server, isCaller, peerId, roomType, roomId);
+            if (peer._roomIds.ip) replacement._updateRoomIds('ip', peer._roomIds.ip);
+            this.peers[peerId] = replacement;
+        } else if (roomType === 'public-id' || !peer._roomIds['public-id']) {
+            peer.refresh();
         }
     }
 
@@ -1115,14 +925,6 @@ class PeersManager {
         message.peers.forEach(peer => {
             this._createOrRefreshPeer(true, peer.id, message.roomType, message.roomId, peer.rtcSupported);
         })
-    }
-
-    _onWsRelay(message) {
-        if (!this._wsConfig.wsFallback) return;
-
-        const messageJSON = JSON.parse(message);
-        if (messageJSON.type === 'ws-chunk') message = base64ToArrayBuffer(messageJSON.chunk);
-        this.peers[messageJSON.sender.id]._onMessage(message);
     }
 
     _onRespondToFileTransferRequest(detail) {
@@ -1139,13 +941,11 @@ class PeersManager {
     }
 
     _onPeerLeft(message) {
-        if (this._peerExists(message.peerId) && this._webRtcSupported(message.peerId)) {
-            console.log('WSPeer left:', message.peerId);
+        const peer = this.peers[message.peerId];
+        if ((message.disconnect || message.roomType === 'public-id') && peer?._roomIds[message.roomType] === message.roomId) {
+            this._disconnectOrRemoveRoomTypeByPeerId(message.peerId, message.roomType);
         }
         if (message.disconnect === true) {
-            // if user actively disconnected from PairDrop server, disconnect all peer to peer connections immediately
-            this._disconnectOrRemoveRoomTypeByPeerId(message.peerId, message.roomType);
-
             // If no peers are connected anymore, we can safely assume that no other tab on the same browser is connected:
             // Tidy up peerIds in localStorage
             if (Object.keys(this.peers).length === 0) {
@@ -1163,28 +963,10 @@ class PeersManager {
         this._notifyPeerDisplayNameChanged(peerId);
     }
 
-    _peerExists(peerId) {
-        return !!this.peers[peerId];
-    }
-
-    _webRtcSupported(peerId) {
-        return this.peers[peerId].rtcSupported
-    }
-
     _onWsConnected() {
         // A new socket rejoins its rooms with new signaling roles. Keep only RTC peers with an open channel.
         for (const [peerId, peer] of Object.entries(this.peers)) {
             if (peer.rtcSupported && !peer._isConnected()) Events.fire('peer-disconnected', peerId);
-        }
-    }
-
-    _onWsDisconnected() {
-        if (!this._wsConfig || !this._wsConfig.wsFallback) return;
-
-        for (const peerId in this.peers) {
-            if (!this._webRtcSupported(peerId)) {
-                Events.fire('peer-disconnected', peerId);
-            }
         }
     }
 
@@ -1197,18 +979,8 @@ class PeersManager {
         peer._roomIds = {};
     }
 
-    _onRoomSecretsDeleted(roomSecrets) {
-        for (let i=0; i<roomSecrets.length; i++) {
-            this._disconnectOrRemoveRoomTypeByRoomId('secret', roomSecrets[i]);
-        }
-    }
-
     _onLeavePublicRoom(publicRoomId) {
         this._disconnectOrRemoveRoomTypeByRoomId('public-id', publicRoomId);
-    }
-
-    _onSecretRoomDeleted(roomSecret) {
-        this._disconnectOrRemoveRoomTypeByRoomId('secret', roomSecret);
     }
 
     _disconnectOrRemoveRoomTypeByRoomId(roomType, roomId) {
@@ -1234,15 +1006,6 @@ class PeersManager {
         }
     }
 
-    _onRoomSecretRegenerated(message) {
-        PersistentStorage
-            .updateRoomSecret(message.oldRoomSecret, message.newRoomSecret)
-            .then(_ => {
-                console.log("successfully regenerated room secret");
-                Events.fire("room-secrets", [message.newRoomSecret]);
-            })
-    }
-
     _notifyPeersDisplayNameChanged(newDisplayName) {
         this._displayName = newDisplayName ? newDisplayName : this._originalDisplayName;
         for (const peerId in this.peers) {
@@ -1260,14 +1023,6 @@ class PeersManager {
         this._originalDisplayName = displayName;
         // if the displayName has not been changed (yet) set the displayName to the original displayName
         if (!this._displayName) this._displayName = displayName;
-    }
-
-    _onAutoAcceptUpdated(roomSecret, autoAccept) {
-        const peerId = this._getPeerIdsFromRoomId(roomSecret)[0];
-
-        if (!peerId) return;
-
-        this.peers[peerId]._setAutoAccept(autoAccept);
     }
 
     _getPeerIdsFromRoomId(roomId) {

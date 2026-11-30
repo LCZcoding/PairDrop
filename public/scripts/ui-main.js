@@ -21,9 +21,6 @@ class Events {
 class ThemeUI {
 
     constructor() {
-        this.prefersDarkTheme = window.matchMedia('(prefers-color-scheme: dark)').matches;
-        this.prefersLightTheme = window.matchMedia('(prefers-color-scheme: light)').matches;
-
         this.$themeAutoBtn = document.getElementById('theme-auto');
         this.$themeLightBtn = document.getElementById('theme-light');
         this.$themeDarkBtn = document.getElementById('theme-dark');
@@ -35,9 +32,9 @@ class ThemeUI {
             this.setModeToLight();
         }
 
-        this.$themeAutoBtn.addEventListener('click', _ => this.onClickAuto());
-        this.$themeLightBtn.addEventListener('click', _ => this.onClickLight());
-        this.$themeDarkBtn.addEventListener('click', _ => this.onClickDark());
+        this.$themeAutoBtn.addEventListener('click', () => this.setModeToAuto());
+        this.$themeLightBtn.addEventListener('click', () => this.setModeToLight());
+        this.$themeDarkBtn.addEventListener('click', () => this.setModeToDark());
     }
 
     getCurrentTheme() {
@@ -48,27 +45,10 @@ class ThemeUI {
         localStorage.setItem('theme', theme);
     }
 
-    onClickAuto() {
-        if (this.getCurrentTheme()) {
-            this.setModeToAuto();
-        } else {
-            this.setModeToDark();
-        }
-    }
-
-    onClickLight() {
-        if (this.getCurrentTheme() !== 'light') {
-            this.setModeToLight();
-        } else {
-            this.setModeToAuto();
-        }
-    }
-
-    onClickDark() {
-        if (this.getCurrentTheme() !== 'dark') {
-            this.setModeToDark();
-        } else {
-            this.setModeToLight();
+    updateThemeSelection(theme) {
+        for (const [name, button] of [['auto', this.$themeAutoBtn], ['light', this.$themeLightBtn], ['dark', this.$themeDarkBtn]]) {
+            button.classList.toggle('selected', name === theme);
+            button.setAttribute('aria-pressed', String(name === theme));
         }
     }
 
@@ -78,9 +58,7 @@ class ThemeUI {
 
         this.setCurrentTheme('dark');
 
-        this.$themeAutoBtn.classList.remove("selected");
-        this.$themeLightBtn.classList.remove("selected");
-        this.$themeDarkBtn.classList.add("selected");
+        this.updateThemeSelection('dark');
     }
 
     setModeToLight() {
@@ -89,116 +67,75 @@ class ThemeUI {
 
         this.setCurrentTheme('light');
 
-        this.$themeAutoBtn.classList.remove("selected");
-        this.$themeLightBtn.classList.add("selected");
-        this.$themeDarkBtn.classList.remove("selected");
+        this.updateThemeSelection('light');
     }
 
     setModeToAuto() {
         document.body.classList.remove('dark-theme');
         document.body.classList.remove('light-theme');
-        if (this.prefersDarkTheme) {
-            document.body.classList.add('dark-theme');
-        }
-        else if (this.prefersLightTheme) {
-            document.body.classList.add('light-theme');
-        }
         localStorage.removeItem('theme');
 
-        this.$themeAutoBtn.classList.add("selected");
-        this.$themeLightBtn.classList.remove("selected");
-        this.$themeDarkBtn.classList.remove("selected");
+        this.updateThemeSelection('auto');
     }
 }
 
-class HeaderUI {
+const workspaceDeviceCode = (() => {
+    const alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+    const code = Array.from(crypto.getRandomValues(new Uint8Array(6)), byte => alphabet[byte % alphabet.length]).join('');
+    try {
+        const saved = localStorage.getItem('workspace_device_code');
+        if (/^[2-9A-HJ-NP-Z]{6}$/.test(saved)) return saved;
+        localStorage.setItem('workspace_device_code', code);
+    } catch (error) {
+        console.warn('Could not store the device code.', error);
+    }
+    return code;
+})();
 
+class HeaderUI {
     constructor() {
-        this.$header = $$('header');
-        this.$expandBtn = $('expand');
-        Events.on("resize", _ => this.evaluateOverflowing());
-        this.$expandBtn.addEventListener('click', _ => this.onExpandBtnClick());
+        this.$header = $$('.workspace-sidebar');
+        const settings = $('workspace-settings');
+        const status = $('discovery-status');
+        const setStatus = state => status.dataset.state = state;
+
+        Events.on('ws-connected', () => setStatus('connected'));
+        Events.on('ws-disconnected', () => setStatus(navigator.onLine ? 'connecting' : 'offline'));
+        Events.on('offline', () => setStatus('offline'));
+        Events.on('online', () => setStatus('connecting'));
+        if (!navigator.onLine) setStatus('offline');
+
+        document.addEventListener('click', event => {
+            const launchesSettingsAction = event.target.closest('.settings-panel > button, .settings-panel > a');
+            if (!settings.contains(event.target) || launchesSettingsAction) settings.open = false;
+        });
+        settings.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && settings.open) {
+                settings.open = false;
+                settings.querySelector('summary').focus();
+            }
+        });
     }
 
     async fadeIn() {
         this.$header.classList.remove('opacity-0');
     }
-
-    async evaluateOverflowing() {
-        // remove bracket icon before evaluating
-        this.$expandBtn.setAttribute('hidden', true);
-        // reset bracket icon rotation and header overflow
-        this.$expandBtn.classList.add('flipped');
-        this.$header.classList.remove('overflow-expanded');
-
-
-        const rtlLocale = Localization.currentLocaleIsRtl();
-        let icon;
-        const $headerIconsShown = document.querySelectorAll('body > header:first-of-type > *:not([hidden])');
-
-        for (let i= 1; i < $headerIconsShown.length; i++) {
-            let isFurtherLeftThanLastIcon = $headerIconsShown[i].offsetLeft >= $headerIconsShown[i-1].offsetLeft;
-            let isFurtherRightThanLastIcon = $headerIconsShown[i].offsetLeft <= $headerIconsShown[i-1].offsetLeft;
-            if ((!rtlLocale && isFurtherLeftThanLastIcon) || (rtlLocale && isFurtherRightThanLastIcon)) {
-                // we have found the first icon on second row. Use previous icon.
-                icon = $headerIconsShown[i-1];
-                break;
-            }
-        }
-        if (icon) {
-            // overflowing
-            // add overflowing-hidden class
-            this.$header.classList.add('overflow-hidden');
-            // add expand btn 2 before icon
-            this.$expandBtn.removeAttribute('hidden');
-            icon.before(this.$expandBtn);
-        }
-        else {
-            // no overflowing
-            // remove overflowing-hidden class
-            this.$header.classList.remove('overflow-hidden');
-        }
-    }
-
-    onExpandBtnClick() {
-        // toggle overflowing-hidden class and flip expand btn icon
-        if (this.$header.classList.contains('overflow-hidden')) {
-            this.$header.classList.remove('overflow-hidden');
-            this.$header.classList.add('overflow-expanded');
-            this.$expandBtn.classList.remove('flipped');
-        }
-        else {
-            this.$header.classList.add('overflow-hidden');
-            this.$header.classList.remove('overflow-expanded');
-            this.$expandBtn.classList.add('flipped');
-        }
-        Events.fire('header-changed');
-    }
 }
 
 class CenterUI {
-
-    constructor() {
-        this.$center = $$('#center');
-        this.$xNoPeers = $$('x-no-peers');
-    }
-
     async fadeIn() {
-        this.$center.classList.remove('opacity-0');
-
-        // Prevent flickering on load
-        setTimeout(() => {
-            this.$xNoPeers.classList.remove('no-animation-on-load');
-        }, 600);
+        $('center').classList.remove('opacity-0');
     }
 }
 
 class FooterUI {
+    static displayNameKey = 'edited_display_name';
 
     constructor() {
         this.$footer = $$('footer');
         this.$displayName = $('display-name');
-        this.$discoveryWrapper = $$('footer .discovery-wrapper');
+        $('local-device-code').textContent = workspaceDeviceCode;
+        $('edit-display-name').addEventListener('click', () => this.$displayName.focus());
 
         this.$displayName.addEventListener('keydown', e => this._onKeyDownDisplayName(e));
         this.$displayName.addEventListener('focus', e => this._onFocusDisplayName(e));
@@ -206,31 +143,19 @@ class FooterUI {
 
         Events.on('display-name', e => this._onDisplayName(e.detail.displayName));
         Events.on('self-display-name-changed', e => this._insertDisplayName(e.detail));
-        Events.on('evaluate-footer-badges', _ => this._evaluateFooterBadges());
     }
 
     async showLoading() {
         this.$displayName.setAttribute('placeholder', this.$displayName.dataset.placeholder);
+        this._insertDisplayName(this._cachedDisplayName() ?? '');
     }
 
     async fadeIn() {
         this.$footer.classList.remove('opacity-0');
     }
 
-    async _evaluateFooterBadges() {
-        if (this.$discoveryWrapper.querySelectorAll('div:last-of-type > span[hidden]').length < 2) {
-            this.$discoveryWrapper.classList.remove('row');
-            this.$discoveryWrapper.classList.add('column');
-        }
-        else {
-            this.$discoveryWrapper.classList.remove('column');
-            this.$discoveryWrapper.classList.add('row');
-        }
-        Events.fire('redraw-canvas');
-    }
-
     async _loadSavedDisplayName() {
-        const displayNameSaved = await this._getSavedDisplayName()
+        const displayNameSaved = await this._getSavedDisplayName();
 
         if (!displayNameSaved) return;
 
@@ -238,12 +163,9 @@ class FooterUI {
         Events.fire('self-display-name-changed', displayNameSaved);
     }
 
-    async _onDisplayName(displayNameServer){
-        // load saved displayname first to prevent flickering
-        await this._loadSavedDisplayName();
-
-        // set original display name as placeholder
+    async _onDisplayName(displayNameServer) {
         this.$displayName.setAttribute('placeholder', displayNameServer);
+        await this._loadSavedDisplayName();
     }
 
 
@@ -252,6 +174,8 @@ class FooterUI {
     }
 
     _onKeyDownDisplayName(e) {
+        if (e.isComposing || e.keyCode === 229) return;
+
         if (e.key === "Enter" || e.key === "Escape") {
             e.preventDefault();
             e.target.blur();
@@ -269,298 +193,58 @@ class FooterUI {
         }
     }
 
-    async _onBlurDisplayName(e) {
-        // fix for Firefox inserting a linebreak into div on edit which prevents the placeholder from showing automatically when it is empty
-        if (/^(\n|\r|\r\n)$/.test(e.target.innerText)) {
-            e.target.innerText = '';
-        }
-
-        // Remove selection from text
+    _onBlurDisplayName(e) {
         window.getSelection().removeAllRanges();
-
-        await this._saveDisplayName(e.target.innerText)
+        this._saveDisplayName(e.target.innerText.replace(/[\r\n]+/g, ' ').trim());
     }
 
     async _saveDisplayName(newDisplayName) {
-        newDisplayName = newDisplayName.replace(/(\n|\r|\r\n)/, '')
-        const savedDisplayName = await this._getSavedDisplayName();
-        if (newDisplayName === savedDisplayName) return;
-
-        if (newDisplayName) {
-            PersistentStorage.set('edited_display_name', newDisplayName)
-                .then(_ => {
-                    Events.fire('notify-user', Localization.getTranslation("notifications.display-name-changed-permanently"));
-                })
-                .catch(_ => {
-                    console.log("This browser does not support IndexedDB. Use localStorage instead.");
-                    localStorage.setItem('edited_display_name', newDisplayName);
-                    Events.fire('notify-user', Localization.getTranslation("notifications.display-name-changed-temporarily"));
-                })
-                .finally(() => {
-                    Events.fire('self-display-name-changed', newDisplayName);
-                    Events.fire('broadcast-send', {type: 'self-display-name-changed', detail: newDisplayName});
-                });
+        this._insertDisplayName(newDisplayName);
+        const key = FooterUI.displayNameKey;
+        let savedLocally = true;
+        try {
+            if (newDisplayName === (localStorage.getItem(key) ?? '')) return;
+            // Keep an empty value after a reset so an older IndexedDB name is not restored.
+            localStorage.setItem(key, newDisplayName);
+        } catch (error) {
+            try {
+                await PersistentStorage.set(key, newDisplayName);
+            } catch (storageError) {
+                savedLocally = false;
+            }
         }
-        else {
-            PersistentStorage.delete('edited_display_name')
-                .catch(_ => {
-                    console.log("This browser does not support IndexedDB. Use localStorage instead.")
-                    localStorage.removeItem('edited_display_name');
-                })
-                .finally(() => {
-                    Events.fire('notify-user', Localization.getTranslation("notifications.display-name-random-again"));
-                    Events.fire('self-display-name-changed', '');
-                    Events.fire('broadcast-send', {type: 'self-display-name-changed', detail: ''});
-                });
+
+        const message = !savedLocally ? 'display-name-changed-temporarily'
+            : newDisplayName ? 'display-name-changed-permanently' : 'display-name-random-again';
+        Events.fire('notify-user', Localization.getTranslation('notifications.' + message));
+        Events.fire('self-display-name-changed', newDisplayName);
+        Events.fire('broadcast-send', {type: 'self-display-name-changed', detail: newDisplayName});
+    }
+
+    _cachedDisplayName() {
+        try {
+            return localStorage.getItem(FooterUI.displayNameKey);
+        } catch (error) {
+            return null;
         }
     }
 
-    _getSavedDisplayName() {
-        return new Promise((resolve) => {
-            PersistentStorage.get('edited_display_name')
-                .then(displayName => {
-                    if (!displayName) displayName = "";
-                    resolve(displayName);
-                })
-                .catch(_ => {
-                    let displayName = localStorage.getItem('edited_display_name');
-                    if (!displayName) displayName = "";
-                    resolve(displayName);
-                })
-        });
-    }
-}
+    async _getSavedDisplayName() {
+        const cached = this._cachedDisplayName();
+        if (cached !== null) return cached;
 
-class BackgroundCanvas {
-    constructor() {
-        this.$canvas = $$('canvas');
-        this.$footer = $$('footer');
+        const key = FooterUI.displayNameKey;
+        const legacyName = await PersistentStorage.get(key).catch(() => '') ?? '';
+        const latest = this._cachedDisplayName();
+        if (latest !== null) return latest;
 
-        this.initAnimation();
-    }
-
-    async fadeIn() {
-        this.$canvas.classList.remove('opacity-0');
-    }
-
-    initAnimation() {
-        this.baseColorNormal = '168 168 168';
-        this.baseColorShareMode = '168 168 255';
-        this.baseOpacityNormal = 0.3;
-        this.baseOpacityShareMode = 0.8;
-        this.speed = 0.5;
-        this.fps = 60;
-
-        // if browser supports OffscreenCanvas
-        //      -> put canvas drawing into serviceworker to unblock main thread
-        // otherwise
-        //      -> use main thread
-        let {init, startAnimation, switchAnimation, onShareModeChange} =
-            this.$canvas.transferControlToOffscreen
-                ? this.initAnimationOffscreen()
-                : this.initAnimationOnscreen();
-
-        init();
-        startAnimation();
-
-        // redraw canvas
-        Events.on('resize', _ => init());
-        Events.on('redraw-canvas', _ => init());
-        Events.on('translation-loaded', _ => init());
-
-        // ShareMode
-        Events.on('share-mode-changed', e => onShareModeChange(e.detail.active));
-
-        // Start and stop animation
-        Events.on('background-animation', e => switchAnimation(e.detail.animate))
-        Events.on('offline', _ => switchAnimation(false));
-        Events.on('online', _ => switchAnimation(true));
-    }
-
-    initAnimationOnscreen() {
-        let $canvas = this.$canvas;
-        let $footer = this.$footer;
-
-        let baseColorNormal = this.baseColorNormal;
-        let baseColorShareMode = this.baseColorShareMode;
-        let baseOpacityNormal = this.baseOpacityNormal;
-        let baseOpacityShareMode = this.baseOpacityShareMode;
-        let speed = this.speed;
-        let fps = this.fps;
-
-        let c;
-        let cCtx;
-
-        let x0, y0, w, h, dw, offset;
-
-        let startTime;
-        let animate = true;
-        let currentFrame = 0;
-        let lastFrame;
-        let baseColor;
-        let baseOpacity;
-
-        function createCanvas() {
-            c = $canvas;
-            cCtx = c.getContext('2d');
-
-            lastFrame = fps / speed - 1;
-            baseColor = baseColorNormal;
-            baseOpacity = baseOpacityNormal;
-        }
-
-        function init() {
-            initCanvas($footer.offsetHeight, document.documentElement.clientWidth, document.documentElement.clientHeight);
-        }
-
-        function initCanvas(footerOffsetHeight, clientWidth, clientHeight) {
-            let oldW = w;
-            let oldH = h;
-            let oldOffset = offset;
-            w = clientWidth;
-            h = clientHeight;
-            offset = footerOffsetHeight - 28;
-
-            if (oldW === w && oldH === h && oldOffset === offset) return; // nothing has changed
-
-            c.width = w;
-            c.height = h;
-            x0 = w / 2;
-            y0 = h - offset;
-            dw = Math.round(Math.min(Math.max(0.6 * w, h)) / 10);
-
-            drawFrame(currentFrame);
-        }
-
-        function startAnimation() {
-            startTime = Date.now();
-            animateBg();
-        }
-
-        function switchAnimation(state) {
-            if (!animate && state) {
-                // animation starts again. Set startTime to specific value to prevent frame jump
-                startTime = Date.now() - 1000 * currentFrame / fps;
-            }
-            animate = state;
-            requestAnimationFrame(animateBg);
-        }
-
-        function onShareModeChange(active) {
-            baseColor = active ? baseColorShareMode : baseColorNormal;
-            baseOpacity = active ? baseOpacityShareMode : baseOpacityNormal;
-            drawFrame(currentFrame);
-        }
-
-        function drawCircle(ctx, radius) {
-            ctx.lineWidth = 2;
-
-            let opacity = Math.max(0, baseOpacity * (1 - 1.2 * radius / Math.max(w, h)));
-            if (radius > dw * 7) {
-                opacity *= (8 * dw - radius) / dw
-            }
-
-            if (ctx.setStrokeColor) {
-                // older blink/webkit browsers do not understand opacity in strokeStyle. Use deprecated setStrokeColor
-                // https://developer.mozilla.org/en-US/docs/Web/API/CanvasRenderingContext2D/strokeStyle#webkitblink-specific_note
-                ctx.setStrokeColor("grey", opacity);
-            }
-            else {
-                ctx.strokeStyle = `rgb(${baseColor} / ${opacity})`;
-            }
-            ctx.beginPath();
-            ctx.arc(x0, y0, radius, 0, 2 * Math.PI);
-            ctx.stroke();
-        }
-
-        function drawCircles(ctx, frame) {
-            ctx.clearRect(0, 0, w, h);
-            for (let i = 7; i >= 0; i--) {
-                drawCircle(ctx, dw * i + speed * dw * frame / fps + 33);
+        if (legacyName) {
+            try {
+                localStorage.setItem(key, legacyName);
+            } catch (error) {
+                // IndexedDB can still supply the name on the next visit.
             }
         }
-
-        function drawFrame(frame) {
-            cCtx.clearRect(0, 0, w, h);
-            drawCircles(cCtx, frame);
-        }
-
-        function animateBg() {
-            let now = Date.now();
-
-            if (!animate && currentFrame === lastFrame) {
-                // Animation stopped and cycle finished -> stop drawing frames
-                return;
-            }
-
-            let timeSinceLastFullCycle = (now - startTime) % (1000 / speed);
-            let nextFrame = Math.trunc(fps * timeSinceLastFullCycle / 1000);
-
-            // Only draw frame if it differs from current frame
-            if (nextFrame !== currentFrame) {
-                drawFrame(nextFrame);
-                currentFrame = nextFrame;
-            }
-
-            requestAnimationFrame(animateBg);
-        }
-
-        createCanvas();
-
-        return {init, startAnimation, switchAnimation, onShareModeChange};
-    }
-
-    initAnimationOffscreen() {
-        console.log("Use OffscreenCanvas to draw background animation.")
-
-        let baseColorNormal = this.baseColorNormal;
-        let baseColorShareMode = this.baseColorShareMode;
-        let baseOpacityNormal = this.baseOpacityNormal;
-        let baseOpacityShareMode = this.baseOpacityShareMode;
-        let speed = this.speed;
-        let fps = this.fps;
-        let $canvas = this.$canvas;
-        let $footer = this.$footer;
-
-        const offscreen = $canvas.transferControlToOffscreen();
-        const worker = new Worker("scripts/worker/canvas-worker.js");
-
-        function createCanvas() {
-            worker.postMessage({
-                type: "createCanvas",
-                canvas: offscreen,
-                baseColorNormal: baseColorNormal,
-                baseColorShareMode: baseColorShareMode,
-                baseOpacityNormal: baseOpacityNormal,
-                baseOpacityShareMode: baseOpacityShareMode,
-                speed: speed,
-                fps: fps
-            }, [offscreen]);
-        }
-
-        function init() {
-            worker.postMessage({
-                type: "initCanvas",
-                footerOffsetHeight: $footer.offsetHeight,
-                clientWidth: document.documentElement.clientWidth,
-                clientHeight: document.documentElement.clientHeight
-            });
-        }
-
-        function startAnimation() {
-            worker.postMessage({ type: "startAnimation" });
-        }
-
-        function onShareModeChange(active) {
-            worker.postMessage({ type: "onShareModeChange", active: active });
-        }
-
-        function switchAnimation(animate) {
-            worker.postMessage({ type: "switchAnimation", animate: animate });
-        }
-
-        createCanvas();
-
-        return {init, startAnimation, switchAnimation, onShareModeChange};
+        return legacyName;
     }
 }

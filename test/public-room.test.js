@@ -5,6 +5,42 @@ import test from 'node:test';
 import WebSocket from 'ws';
 import PairDropWsServer from '../server/ws-server.js';
 
+test('rooms forward bounded WebRTC signaling without accepting file relay messages', () => {
+    const sender = {
+        id: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+        publicRoomId: 'abcde',
+        rtcSupported: true,
+        signalWindowEnd: 0,
+        signalBytes: 0
+    };
+    const recipient = { id: 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb' };
+    const server = Object.create(PairDropWsServer.prototype);
+    const forwarded = [];
+    server._rooms = { abcde: { [sender.id]: sender, [recipient.id]: recipient } };
+    server._send = (peer, message) => forwarded.push({ peer, message });
+
+    const destination = { to: recipient.id, roomType: 'public-id', roomId: 'abcde' };
+    const send = message => server._onMessage(sender, JSON.stringify({ ...destination, ...message }));
+    send({ type: 'ws-chunk', chunk: 'file content' });
+    send({ type: 'request', header: [] });
+    send({ type: 'text', text: 'file content' });
+    send({ type: 'pair-device-initiate' });
+    send({ type: 'public-room-chat-send', text: 'room message' });
+    send({ type: 'signal', ice: { candidate: 'candidate:1 1 udp 1 192.0.2.5 5000 typ relay' } });
+    send({ type: 'signal', roomId: 'wrong', sdp: { type: 'offer', sdp: 'v=0' } });
+    assert.deepEqual(forwarded, []);
+
+    send({ type: 'signal', sdp: { type: 'offer', sdp: 'v=0' }, unrelated: 'discarded' });
+    assert.deepEqual(forwarded, [{
+        peer: recipient,
+        message: { type: 'signal', roomType: 'public-id', roomId: 'abcde', sender: { id: sender.id, rtcSupported: true }, sdp: { type: 'offer', sdp: 'v=0' } }
+    }]);
+
+    sender.signalBytes = 64 * 1024;
+    send({ type: 'signal', sdp: { type: 'answer', sdp: 'v=0' } });
+    assert.equal(forwarded.length, 1);
+});
+
 async function connect(server, identity = {}) {
     const { port } = server.address();
     const url = new URL(`ws://127.0.0.1:${port}/server?webrtc_supported=true`);
@@ -45,7 +81,7 @@ async function connect(server, identity = {}) {
 
 test('a solo public room survives reconnect with its original capacity and expiry', async t => {
     const server = createServer();
-    const signaling = new PairDropWsServer(server, { rtcConfig: {}, wsFallback: false });
+    const signaling = new PairDropWsServer(server, {});
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     t.after(async () => {

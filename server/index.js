@@ -1,5 +1,4 @@
 import {spawn} from "child_process";
-import fs from "fs";
 
 import PairDropServer from "./server.js";
 import PairDropWsServer from "./ws-server.js";
@@ -36,20 +35,6 @@ let conf = {};
 conf.debugMode = process.env.DEBUG_MODE === "true";
 
 conf.port = process.env.PORT || 3000;
-
-conf.wsFallback = process.argv.includes('--include-ws-fallback') || process.env.WS_FALLBACK === "true";
-
-conf.rtcConfig = process.env.RTC_CONFIG && process.env.RTC_CONFIG !== "false"
-    ? JSON.parse(fs.readFileSync(process.env.RTC_CONFIG, 'utf8'))
-    : {
-        "sdpSemantics": "unified-plan",
-        "iceServers": [
-            {
-                "urls": "stun:stun.l.google.com:19302"
-            }
-        ]
-    };
-
 
 conf.signalingServer = process.env.SIGNALING_SERVER && process.env.SIGNALING_SERVER !== "false"
     ? process.env.SIGNALING_SERVER
@@ -134,8 +119,8 @@ if (conf.signalingServer) {
         conf.signalingServer += "/";
     }
 
-    if (process.env.RTC_CONFIG || conf.wsFallback || conf.ipv6Localize) {
-        console.error("SIGNALING_SERVER cannot be used alongside WS_FALLBACK, RTC_CONFIG or IPV6_LOCALIZE as these " +
+    if (conf.ipv6Localize) {
+        console.error("SIGNALING_SERVER cannot be used alongside IPV6_LOCALIZE as these " +
             "configurations are specified by the signaling server.\n" +
             "To use this instance as the signaling server do not set SIGNALING_SERVER");
         process.exit(1);

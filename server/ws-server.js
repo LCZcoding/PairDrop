@@ -1,11 +1,12 @@
 import {WebSocketServer} from "ws";
-import crypto from "crypto"
 
 import Peer from "./peer.js";
 import {hasher, randomizer} from "./helper.js";
 
 const MAX_PUBLIC_ROOM_MEMBERS = 8;
 const PUBLIC_ROOM_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_SIGNAL_BYTES_PER_WINDOW = 64 * 1024;
+const SIGNAL_WINDOW_MS = 10 * 1000;
 
 function isPublicRoomCapacityValid(maxMembers) {
     return Number.isInteger(maxMembers) && maxMembers >= 2 && maxMembers <= MAX_PUBLIC_ROOM_MEMBERS;
@@ -19,11 +20,10 @@ export default class PairDropWsServer {
         this._rooms = {}; // { roomId: peers[] }
         this._publicRooms = new Map();
 
-        this._roomSecrets = {}; // { pairKey: roomSecret }
         this._connectedPeers = new Map();
         this._keepAliveTimers = {};
 
-        this._wss = new WebSocketServer({ server });
+        this._wss = new WebSocketServer({ server, maxPayload: 16 * 1024 });
         this._wss.on('connection', (socket, request) => this._onConnection(new Peer(socket, request, conf)));
     }
 
@@ -33,8 +33,8 @@ export default class PairDropWsServer {
         if (previous) this._disconnect(previous);
         this._connectedPeers.set(peer.id, peer);
 
-        peer.socket.on('message', message => {
-            if (this._connectedPeers.get(peer.id) === peer) this._onMessage(peer, message);
+        peer.socket.on('message', (message, isBinary) => {
+            if (!isBinary && this._connectedPeers.get(peer.id) === peer) this._onMessage(peer, message);
         });
         peer.socket.on('close', () => this._disconnect(peer));
         peer.socket.onerror = e => console.error(e);
@@ -44,8 +44,8 @@ export default class PairDropWsServer {
         this._send(peer, {
             type: 'ws-config',
             wsConfig: {
-                rtcConfig: this._conf.rtcConfig,
-                wsFallback: this._conf.wsFallback
+                rtcConfig: { iceServers: [] },
+                wsFallback: false
             }
         });
 
@@ -68,6 +68,8 @@ export default class PairDropWsServer {
             return;
         }
 
+        if (!message || typeof message !== 'object') return;
+
         switch (message.type) {
             case 'disconnect':
                 this._onDisconnect(sender);
@@ -78,24 +80,6 @@ export default class PairDropWsServer {
             case 'join-ip-room':
                 this._joinIpRoom(sender);
                 break;
-            case 'room-secrets':
-                this._onRoomSecrets(sender, message);
-                break;
-            case 'room-secrets-deleted':
-                this._onRoomSecretsDeleted(sender, message);
-                break;
-            case 'pair-device-initiate':
-                this._onPairDeviceInitiate(sender);
-                break;
-            case 'pair-device-join':
-                this._onPairDeviceJoin(sender, message);
-                break;
-            case 'pair-device-cancel':
-                this._onPairDeviceCancel(sender);
-                break;
-            case 'regenerate-room-secret':
-                this._onRegenerateRoomSecret(sender, message);
-                break;
             case 'create-public-room':
                 this._onCreatePublicRoom(sender, message);
                 break;
@@ -105,49 +89,52 @@ export default class PairDropWsServer {
             case 'leave-public-room':
                 this._onLeavePublicRoom(sender);
                 break;
-            case 'public-room-chat-send':
-                this._onPublicRoomChatSend(sender, message);
-                break;
             case 'signal':
-                this._signalAndRelay(sender, message);
+                this._forwardSignal(sender, message);
                 break;
-            case 'request':
-            case 'header':
-            case 'partition':
-            case 'partition-received':
-            case 'progress':
-            case 'files-transfer-response':
-            case 'file-transfer-complete':
-            case 'message-transfer-complete':
-            case 'text':
-            case 'display-name-changed':
-            case 'ws-chunk':
-                // relay ws-fallback
-                if (this._conf.wsFallback) {
-                    this._signalAndRelay(sender, message);
-                }
-                else {
-                    console.log("Websocket fallback is not activated on this instance.")
-                }
         }
     }
 
-    _signalAndRelay(sender, message) {
-        const room = message.roomType === 'ip'
-            ? sender.ip
-            : message.roomId;
+    _forwardSignal(sender, message) {
+        const { to, roomType, roomId, sdp, ice } = message;
+        if (typeof to !== 'string' || !Peer.isValidUuid(to) || to === sender.id) return;
+        if (roomType !== 'ip' && roomType !== 'public-id') return;
+        if (roomType === 'public-id' && (!sender.publicRoomId || sender.publicRoomId !== roomId)) return;
 
-        // relay message to recipient
-        if (message.to && Peer.isValidUuid(message.to) && this._rooms[room]) {
-            const recipient = this._rooms[room][message.to];
-            delete message.to;
-            // add sender
-            message.sender = {
-                id: sender.id,
-                rtcSupported: sender.rtcSupported
+        const roomKey = roomType === 'ip' ? sender.ip : roomId;
+        const room = this._rooms[roomKey];
+        if (room?.[sender.id] !== sender || !room[to]) return;
+
+        const signal = {
+            type: 'signal',
+            roomType,
+            roomId: roomKey,
+            sender: { id: sender.id, rtcSupported: sender.rtcSupported }
+        };
+        if (sdp && !ice && ['offer', 'answer'].includes(sdp.type) &&
+            typeof sdp.sdp === 'string' && sdp.sdp.length <= 12000) {
+            signal.sdp = { type: sdp.type, sdp: sdp.sdp };
+        } else if (ice && !sdp && typeof ice.candidate === 'string' &&
+            ice.candidate.length <= 1024 && /\btyp host\b/.test(ice.candidate)) {
+            signal.ice = {
+                candidate: ice.candidate,
+                sdpMid: typeof ice.sdpMid === 'string' ? ice.sdpMid.slice(0, 32) : null,
+                sdpMLineIndex: Number.isInteger(ice.sdpMLineIndex) ? ice.sdpMLineIndex : null,
+                usernameFragment: typeof ice.usernameFragment === 'string' ? ice.usernameFragment.slice(0, 256) : null
             };
-            this._send(recipient, message);
+        } else {
+            return;
         }
+
+        const now = Date.now();
+        if (now >= sender.signalWindowEnd) {
+            sender.signalWindowEnd = now + SIGNAL_WINDOW_MS;
+            sender.signalBytes = 0;
+        }
+        const bytes = Buffer.byteLength(JSON.stringify(signal));
+        if (sender.signalBytes + bytes > MAX_SIGNAL_BYTES_PER_WINDOW) return;
+        sender.signalBytes += bytes;
+        this._send(room[to], signal);
     }
 
     _onDisconnect(sender) {
@@ -158,111 +145,21 @@ export default class PairDropWsServer {
         if (this._connectedPeers.get(sender.id) !== sender) return;
         this._connectedPeers.delete(sender.id);
 
-        this._removePairKey(sender.pairKey);
-        sender.pairKey = null;
-
         this._cancelKeepAlive(sender);
         delete this._keepAliveTimers[sender.id];
 
         this._leaveIpRoom(sender, true);
-        this._leaveAllSecretRooms(sender, true);
         this._leavePublicRoom(sender, { disconnect: true, keepRoom: true });
 
         sender.socket.terminate();
     }
 
-    _onRoomSecrets(sender, message) {
-        if (!message.roomSecrets) return;
-
-        const roomSecrets = message.roomSecrets.filter(roomSecret => {
-            return /^[\x00-\x7F]{64,256}$/.test(roomSecret);
-        })
-
-        if (!roomSecrets) return;
-
-        this._joinSecretRooms(sender, roomSecrets);
-    }
-
-    _onRoomSecretsDeleted(sender, message) {
-        for (let i = 0; i<message.roomSecrets.length; i++) {
-            this._deleteSecretRoom(message.roomSecrets[i]);
-        }
-    }
-
-    _deleteSecretRoom(roomSecret) {
-        const room = this._rooms[roomSecret];
-        if (!room) return;
-
-        for (const peerId in room) {
-            const peer = room[peerId];
-
-            this._leaveSecretRoom(peer, roomSecret, true);
-
-            this._send(peer, {
-                type: 'secret-room-deleted',
-                roomSecret: roomSecret,
-            });
-        }
-    }
-
-    _onPairDeviceInitiate(sender) {
-        let roomSecret = randomizer.getRandomString(256);
-        let pairKey = this._createPairKey(sender, roomSecret);
-
-        if (sender.pairKey) {
-            this._removePairKey(sender.pairKey);
-        }
-        sender.pairKey = pairKey;
-
-        this._send(sender, {
-            type: 'pair-device-initiated',
-            roomSecret: roomSecret,
-            pairKey: pairKey
-        });
-        this._joinSecretRoom(sender, roomSecret);
-    }
-
-    _onPairDeviceJoin(sender, message) {
+    _onCreatePublicRoom(sender, message) {
         if (sender.rateLimitReached()) {
             this._send(sender, { type: 'join-key-rate-limit' });
             return;
         }
 
-        if (!this._roomSecrets[message.pairKey] || sender.id === this._roomSecrets[message.pairKey].creator.id) {
-            this._send(sender, { type: 'pair-device-join-key-invalid' });
-            return;
-        }
-
-        const roomSecret = this._roomSecrets[message.pairKey].roomSecret;
-        const creator = this._roomSecrets[message.pairKey].creator;
-        this._removePairKey(message.pairKey);
-        this._send(sender, {
-            type: 'pair-device-joined',
-            roomSecret: roomSecret,
-            peerId: creator.id
-        });
-        this._send(creator, {
-            type: 'pair-device-joined',
-            roomSecret: roomSecret,
-            peerId: sender.id
-        });
-        this._joinSecretRoom(sender, roomSecret);
-        this._removePairKey(sender.pairKey);
-    }
-
-    _onPairDeviceCancel(sender) {
-        const pairKey = sender.pairKey
-
-        if (!pairKey) return;
-
-        this._removePairKey(pairKey);
-        this._send(sender, {
-            type: 'pair-device-canceled',
-            pairKey: pairKey,
-        });
-    }
-
-    _onCreatePublicRoom(sender, message) {
         const { maxMembers = MAX_PUBLIC_ROOM_MEMBERS } = message;
         if (!isPublicRoomCapacityValid(maxMembers)) {
             this._send(sender, { type: 'public-room-capacity-invalid' });
@@ -327,75 +224,8 @@ export default class PairDropWsServer {
         this._send(sender, { type: 'public-room-left' });
     }
 
-    _onPublicRoomChatSend(sender, message) {
-        const roomId = sender.publicRoomId;
-        if (message.roomId !== roomId) return;
-        const room = this._rooms[roomId];
-        const settings = this._publicRooms.get(roomId);
-        const now = Date.now();
-        if (!settings || now >= settings.expiresAt || room?.[sender.id] !== sender) return;
-        if (typeof message.text !== 'string' || message.text.length > 500) return;
-        const text = message.text.trim();
-        if (!text) return;
-
-        if (now < (sender.nextPublicRoomChatAt ?? 0)) {
-            this._send(sender, { type: 'public-room-chat-throttled' });
-            return;
-        }
-        sender.nextPublicRoomChatAt = now + 250;
-
-        const chat = { type: 'public-room-chat', roomId, senderId: sender.id, name: sender.name.displayName, text };
-        for (const member of Object.values(room)) this._send(member, chat);
-    }
-
-    _onRegenerateRoomSecret(sender, message) {
-        const oldRoomSecret = message.roomSecret;
-        const newRoomSecret = randomizer.getRandomString(256);
-
-        // notify all other peers
-        for (const peerId in this._rooms[oldRoomSecret]) {
-            const peer = this._rooms[oldRoomSecret][peerId];
-            this._send(peer, {
-                type: 'room-secret-regenerated',
-                oldRoomSecret: oldRoomSecret,
-                newRoomSecret: newRoomSecret,
-            });
-            peer.removeRoomSecret(oldRoomSecret);
-        }
-        delete this._rooms[oldRoomSecret];
-    }
-
-    _createPairKey(creator, roomSecret) {
-        let pairKey;
-        do {
-            // get randomInt until keyRoom not occupied
-            pairKey = crypto.randomInt(1000000, 1999999).toString().substring(1); // include numbers with leading 0s
-        } while (pairKey in this._roomSecrets)
-
-        this._roomSecrets[pairKey] = {
-            roomSecret: roomSecret,
-            creator: creator
-        }
-
-        return pairKey;
-    }
-
-    _removePairKey(pairKey) {
-        if (pairKey in this._roomSecrets) {
-            this._roomSecrets[pairKey].creator.pairKey = null
-            delete this._roomSecrets[pairKey];
-        }
-    }
-
     _joinIpRoom(peer) {
         this._joinRoom(peer, 'ip', peer.ip);
-    }
-
-    _joinSecretRoom(peer, roomSecret) {
-        this._joinRoom(peer, 'secret', roomSecret);
-
-        // add secret to peer
-        peer.addRoomSecret(roomSecret);
     }
 
     _joinPublicRoom(peer, publicRoomId) {
@@ -408,7 +238,7 @@ export default class PairDropWsServer {
     }
 
     _joinRoom(peer, roomType, roomId) {
-        // roomType: 'ip', 'secret' or 'public-id'
+        // roomType: 'ip' or 'public-id'
         if (this._rooms[roomId] && this._rooms[roomId][peer.id]) {
             // ensures that otherPeers never receive `peer-left` after `peer-joined` on reconnect.
             this._leaveRoom(peer, roomType, roomId);
@@ -428,13 +258,6 @@ export default class PairDropWsServer {
 
     _leaveIpRoom(peer, disconnect = false) {
         this._leaveRoom(peer, 'ip', peer.ip, disconnect);
-    }
-
-    _leaveSecretRoom(peer, roomSecret, disconnect = false) {
-        this._leaveRoom(peer, 'secret', roomSecret, disconnect)
-
-        //remove secret from peer
-        peer.removeRoomSecret(roomSecret);
     }
 
     _leavePublicRoom(peer, { disconnect = false, keepRoom = false } = {}) {
@@ -518,18 +341,6 @@ export default class PairDropWsServer {
         }
 
         this._send(peer, msg);
-    }
-
-    _joinSecretRooms(peer, roomSecrets) {
-        for (let i=0; i<roomSecrets.length; i++) {
-            this._joinSecretRoom(peer, roomSecrets[i])
-        }
-    }
-
-    _leaveAllSecretRooms(peer, disconnect = false) {
-        for (const roomSecret of [...peer.roomSecrets]) {
-            this._leaveSecretRoom(peer, roomSecret, disconnect);
-        }
     }
 
     _send(peer, message) {
