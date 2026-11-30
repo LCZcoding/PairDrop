@@ -16,9 +16,10 @@ class ServerConnection {
         Events.on('pair-device-join', e => this._onPairDeviceJoin(e.detail));
         Events.on('pair-device-cancel', _ => this.send({ type: 'pair-device-cancel' }));
 
-        Events.on('create-public-room', _ => this._onCreatePublicRoom());
-        Events.on('join-public-room', e => this._onJoinPublicRoom(e.detail.roomId, e.detail.createIfInvalid));
+        Events.on('create-public-room', e => this._onCreatePublicRoom(e.detail));
+        Events.on('join-public-room', e => this._onJoinPublicRoom(e.detail.roomId));
         Events.on('leave-public-room', _ => this._onLeavePublicRoom());
+        Events.on('public-room-chat-send', e => this.send({ type: 'public-room-chat-send', ...e.detail }));
 
         Events.on('offline', _ => clearTimeout(this._reconnectTimer));
         Events.on('online', _ => this._connect());
@@ -107,20 +108,20 @@ class ServerConnection {
         this.send({ type: 'pair-device-join', pairKey: pairKey });
     }
 
-    _onCreatePublicRoom() {
+    _onCreatePublicRoom(maxMembers) {
         if (!this._isConnected()) {
             Events.fire('notify-user', Localization.getTranslation("notifications.online-requirement-public-room"));
             return;
         }
-        this.send({ type: 'create-public-room' });
+        this.send({ type: 'create-public-room', maxMembers: maxMembers });
     }
 
-    _onJoinPublicRoom(roomId, createIfInvalid) {
+    _onJoinPublicRoom(roomId) {
         if (!this._isConnected()) {
             setTimeout(() => this._onJoinPublicRoom(roomId), 1000);
             return;
         }
-        this.send({ type: 'join-public-room', publicRoomId: roomId, createIfInvalid: createIfInvalid });
+        this.send({ type: 'join-public-room', publicRoomId: roomId });
     }
 
     _onLeavePublicRoom() {
@@ -133,7 +134,7 @@ class ServerConnection {
 
     _onMessage(msg) {
         msg = JSON.parse(msg);
-        if (msg.type !== 'ping') console.log('WS receive:', msg);
+        if (msg.type !== 'ping' && msg.type !== 'public-room-chat') console.log('WS receive:', msg);
         switch (msg.type) {
             case 'ws-config':
                 this._setWsConfig(msg.wsConfig);
@@ -180,11 +181,26 @@ class ServerConnection {
             case 'public-room-id-invalid':
                 Events.fire('public-room-id-invalid', msg.publicRoomId);
                 break;
+            case 'public-room-full':
+                Events.fire('notify-user', Localization.getTranslation('notifications.public-room-full'));
+                break;
+            case 'public-room-capacity-invalid':
+                Events.fire('notify-user', Localization.getTranslation('notifications.public-room-capacity-invalid'));
+                break;
             case 'public-room-created':
-                Events.fire('public-room-created', msg.roomId);
+                Events.fire('public-room-created', msg);
                 break;
             case 'public-room-left':
                 Events.fire('public-room-left');
+                break;
+            case 'public-room-expired':
+                Events.fire('public-room-expired', msg.roomId);
+                break;
+            case 'public-room-chat':
+                Events.fire('public-room-chat', msg);
+                break;
+            case 'public-room-chat-throttled':
+                Events.fire('notify-user', Localization.getTranslation('notifications.public-room-chat-throttled'));
                 break;
             case 'request':
             case 'header':
@@ -212,7 +228,7 @@ class ServerConnection {
 
     send(msg) {
         if (!this._isConnected()) return;
-        if (msg.type !== 'pong') console.log("WS send:", msg)
+        if (msg.type !== 'pong' && msg.type !== 'public-room-chat-send') console.log("WS send:", msg)
         this._socket.send(JSON.stringify(msg));
     }
 
@@ -744,6 +760,7 @@ class RTCPeer extends Peer {
 
     _openConnection() {
         this._conn = new RTCPeerConnection(this.rtcConfig);
+        this._pendingIceCandidates = [];
         this._conn.onicecandidate = e => this._onIceCandidate(e);
         this._conn.onicecandidateerror = e => this._onError(e);
         this._conn.onconnectionstatechange = _ => this._onConnectionStateChange();
@@ -757,21 +774,28 @@ class RTCPeer extends Peer {
             ordered: true,
             reliable: true // Obsolete. See https://developer.mozilla.org/en-US/docs/Web/API/RTCDataChannel/reliable
         });
+        this._channel = channel;
         channel.onopen = e => this._onChannelOpened(e);
         channel.onerror = e => this._onError(e);
 
-        this._conn
-            .createOffer()
-            .then(d => this._onDescription(d))
+        this._sendOffer();
+    }
+
+    _sendOffer(options) {
+        const connection = this._conn;
+        connection
+            .createOffer(options)
+            .then(description => this._onDescription(connection, description))
             .catch(e => this._onError(e));
     }
 
-    _onDescription(description) {
-        // description.sdp = description.sdp.replace('b=AS:30', 'b=AS:1638400');
-        this._conn
+    _onDescription(connection, description) {
+        if (this._conn !== connection) return;
+        return connection
             .setLocalDescription(description)
-            .then(_ => this._sendSignal({ sdp: description }))
-            .catch(e => this._onError(e));
+            .then(() => {
+                if (this._conn === connection) this._sendSignal({ sdp: description });
+            });
     }
 
     _onIceCandidate(event) {
@@ -781,27 +805,37 @@ class RTCPeer extends Peer {
 
     onServerMessage(message) {
         if (!this._conn) this._connect();
+        const connection = this._conn;
 
         if (message.sdp) {
-            this._conn
+            connection
                 .setRemoteDescription(message.sdp)
-                .then(_ => {
+                .then(async () => {
+                    if (this._conn !== connection || connection.signalingState === 'closed') return;
+                    for (const candidate of this._pendingIceCandidates.splice(0)) {
+                        await connection.addIceCandidate(candidate).catch(error => this._onError(error));
+                    }
                     if (message.sdp.type === 'offer') {
-                        return this._conn
+                        if (this._conn !== connection || connection.signalingState === 'closed') return;
+                        return connection
                             .createAnswer()
-                            .then(d => this._onDescription(d));
+                            .then(description => this._onDescription(connection, description));
                     }
                 })
                 .catch(e => this._onError(e));
         }
         else if (message.ice) {
-            this._conn
-                .addIceCandidate(new RTCIceCandidate(message.ice))
-                .catch(e => this._onError(e));
+            if (!connection.remoteDescription) {
+                this._pendingIceCandidates.push(message.ice);
+                return;
+            }
+            connection.addIceCandidate(message.ice).catch(e => this._onError(e));
         }
     }
 
     _onChannelOpened(event) {
+        clearTimeout(this._iceRestartTimer);
+        this._iceRestartTimer = null;
         console.log('RTC: channel opened with', this._peerId);
         const channel = event.channel || event.target;
         channel.binaryType = 'arraybuffer';
@@ -854,46 +888,58 @@ class RTCPeer extends Peer {
     }
 
     _onPageHide() {
-        this._disconnect();
+        if (this._conn) this._disconnect();
     }
 
     _disconnect() {
-        if (this._conn && this._channel) {
-            this._channel.onclose = null;
-            this._channel.close();
-        }
         Events.fire('peer-disconnected', this._peerId);
+    }
+
+    _closeConnection() {
+        clearTimeout(this._iceRestartTimer);
+        if (this._channel) {
+            this._channel.onopen = null;
+            this._channel.onclose = null;
+        }
+        if (!this._conn) return;
+        const connection = this._conn;
+        this._conn = null;
+        connection.ondatachannel = null;
+        connection.onconnectionstatechange = null;
+        connection.oniceconnectionstatechange = null;
+        connection.onicecandidate = null;
+        connection.onicecandidateerror = null;
+        connection.close();
     }
 
     _onChannelClosed() {
         console.log('RTC: channel closed', this._peerId);
-        Events.fire('peer-disconnected', this._peerId);
-        if (!this._isCaller) return;
-        this._connect(); // reopen the channel
+        this._disconnect();
     }
 
     _onConnectionStateChange() {
-        console.log('RTC: state changed:', this._conn.connectionState);
-        switch (this._conn.connectionState) {
-            case 'disconnected':
-                Events.fire('peer-disconnected', this._peerId);
-                this._onError('rtc connection disconnected');
-                break;
-            case 'failed':
-                Events.fire('peer-disconnected', this._peerId);
-                this._onError('rtc connection failed');
-                break;
+        const { connectionState, iceConnectionState } = this._conn;
+        console.log('RTC: state changed:', connectionState);
+        if (connectionState !== 'failed') return;
+
+        const waitingForChannel = !this._channel || this._isConnecting();
+        if (iceConnectionState === 'failed' && this._roomIds['public-id'] && waitingForChannel) {
+            if (this._iceRestartTimer) return;
+            // Keep the answering peer available while the caller makes one ICE restart.
+            this._iceRestartTimer = setTimeout(() => {
+                this._onError('RTC: ICE restart timed out');
+                this._disconnect();
+            }, 15000);
+            if (this._isCaller) this._sendOffer({ iceRestart: true });
+            return;
         }
+
+        this._onError('rtc connection failed');
+        this._disconnect();
     }
 
     _onIceConnectionStateChange() {
-        switch (this._conn.iceConnectionState) {
-            case 'failed':
-                this._onError('ICE Gathering failed');
-                break;
-            default:
-                console.log('ICE Gathering', this._conn.iceConnectionState);
-        }
+        console.log('RTC: ICE connection state:', this._conn.iceConnectionState);
     }
 
     _onError(error) {
@@ -997,6 +1043,7 @@ class PeersManager {
         // this device closes connection
         Events.on('room-secrets-deleted', e => this._onRoomSecretsDeleted(e.detail));
         Events.on('leave-public-room', e => this._onLeavePublicRoom(e.detail));
+        Events.on('public-room-expired', e => this._onLeavePublicRoom(e.detail));
 
         // peer closes connection
         Events.on('secret-room-deleted', e => this._onSecretRoomDeleted(e.detail));
@@ -1006,6 +1053,7 @@ class PeersManager {
         Events.on('self-display-name-changed', e => this._notifyPeersDisplayNameChanged(e.detail));
         Events.on('notify-peer-display-name-changed', e => this._notifyPeerDisplayNameChanged(e.detail));
         Events.on('auto-accept-updated', e => this._onAutoAcceptUpdated(e.detail.roomSecret, e.detail.autoAccept));
+        Events.on('ws-connected', _ => this._onWsConnected());
         Events.on('ws-disconnected', _ => this._onWsDisconnected());
         Events.on('ws-relay', e => this._onWsRelay(e.detail));
         Events.on('ws-config', e => this._onWsConfig(e.detail));
@@ -1017,7 +1065,7 @@ class PeersManager {
 
     _onMessage(message) {
         const peerId = message.sender.id;
-        this.peers[peerId].onServerMessage(message);
+        this.peers[peerId]?.onServerMessage(message);
     }
 
     _refreshPeer(peerId, roomType, roomId) {
@@ -1123,6 +1171,13 @@ class PeersManager {
         return this.peers[peerId].rtcSupported
     }
 
+    _onWsConnected() {
+        // A new socket rejoins its rooms with new signaling roles. Keep only RTC peers with an open channel.
+        for (const [peerId, peer] of Object.entries(this.peers)) {
+            if (peer.rtcSupported && !peer._isConnected()) Events.fire('peer-disconnected', peerId);
+        }
+    }
+
     _onWsDisconnected() {
         if (!this._wsConfig || !this._wsConfig.wsFallback) return;
 
@@ -1136,9 +1191,8 @@ class PeersManager {
     _onPeerDisconnected(peerId) {
         const peer = this.peers[peerId];
         delete this.peers[peerId];
-        if (!peer || !peer._conn) return;
-        if (peer._channel) peer._channel.onclose = null;
-        peer._conn.close();
+        if (!peer?.rtcSupported) return;
+        peer._closeConnection();
         peer._busy = false;
         peer._roomIds = {};
     }

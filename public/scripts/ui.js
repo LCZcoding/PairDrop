@@ -1685,6 +1685,16 @@ class PublicRoomDialog extends Dialog {
         this.$form = this.$el.querySelector('form');
         this.$closeBtn = this.$el.querySelector('[close]');
         this.$leaveBtn = this.$el.querySelector('.leave-room');
+        this.$createOptions = this.$el.querySelector('.room-create');
+        this.$roomInvite = this.$el.querySelector('.room-invite');
+        this.$maxMembers = $('public-room-max-members');
+        this.$roomCapacity = this.$el.querySelector('.room-capacity');
+        this.$members = this.$el.querySelector('.room-members');
+        this.$memberList = this.$members.querySelector('.room-member-list');
+        this._members = new Map();
+        this.$chat = this.$el.querySelector('.room-chat');
+        this.$chatMessages = this.$chat.querySelector('.room-chat-messages');
+        this.$chatInput = this.$chat.querySelector('.room-chat-input');
         this.$joinSubmitBtn = this.$el.querySelector('button[type="submit"]');
         this.$headerBtnJoinPublicRoom = $('join-public-room');
         this.$footerBadgePublicRoomDevices = $$('.discovery-wrapper .badge-room-public-id');
@@ -1693,9 +1703,16 @@ class PublicRoomDialog extends Dialog {
         this.$form.addEventListener('submit', e => this._onSubmit(e));
         this.$closeBtn.addEventListener('click', _ => this.hide());
         this.$leaveBtn.addEventListener('click', _ => this._leavePublicRoom())
+        this.$createOptions.querySelector('.create-room').addEventListener('click', _ => this._createPublicRoom());
+        this.$chat.querySelector('.room-chat-send').addEventListener('click', _ => this._sendRoomChat());
+        this.$chatInput.addEventListener('keydown', e => {
+            if (e.key !== 'Enter' || e.isComposing) return;
+            e.preventDefault();
+            this._sendRoomChat();
+        });
 
-        this.$headerBtnJoinPublicRoom.addEventListener('click', _ => this._onHeaderBtnClick());
-        this.$footerBadgePublicRoomDevices.addEventListener('click', _ => this._onHeaderBtnClick());
+        this.$headerBtnJoinPublicRoom.addEventListener('click', _ => this.show());
+        this.$footerBadgePublicRoomDevices.addEventListener('click', _ => this.show());
 
         this.inputKeyContainer = new InputKeyContainer(
             this.$el.querySelector('.input-key-container'),
@@ -1708,14 +1725,21 @@ class PublicRoomDialog extends Dialog {
         Events.on('keydown', e => this._onKeyDown(e));
         Events.on('public-room-created', e => this._onPublicRoomCreated(e.detail));
         Events.on('peers', e => this._onPeers(e.detail));
-        Events.on('peer-joined', e => this._onPeerJoined(e.detail));
+        Events.on('peer-joined', e => this._onRoomMemberJoined(e.detail));
+        Events.on('peer-left', e => this._onRoomMemberLeft(e.detail));
+        Events.on('public-room-chat', e => this._onRoomChat(e.detail));
         Events.on('public-room-id-invalid', e => this._onPublicRoomIdInvalid(e.detail));
         Events.on('public-room-left', _ => this._onPublicRoomLeft());
+        Events.on('public-room-expired', e => this._onPublicRoomLeft(e.detail, 'notifications.public-room-expired'));
         this.$el.addEventListener('paste', e => this._onPaste(e));
         this.$qrCode.addEventListener('click', _ => this._copyShareRoomUrl());
 
         Events.on('ws-connected', _ => this._onWsConnected());
-        Events.on('translation-loaded', _ => this.setFooterBadge());
+        Events.on('ws-disconnected', _ => this._clearRoomMembers());
+        Events.on('translation-loaded', _ => {
+            this.setFooterBadge();
+            this._renderRoomMembers();
+        });
     }
 
     _onKeyDown(e) {
@@ -1727,32 +1751,55 @@ class PublicRoomDialog extends Dialog {
     }
 
     _onPaste(e) {
+        if (e.target === this.$chatInput) return;
         e.preventDefault();
         let pastedKey = e.clipboardData.getData("Text");
         this.inputKeyContainer._onPaste(pastedKey);
     }
 
-    _onHeaderBtnClick() {
-        if (this.roomId) {
-            this.show();
-        }
-        else {
-            this._createPublicRoom();
-        }
-    }
-
     _createPublicRoom() {
-        Events.fire('create-public-room');
+        Events.fire('create-public-room', Number(this.$maxMembers.value));
     }
 
-    _onPublicRoomCreated(roomId) {
+    _onPublicRoomCreated({ roomId, maxMembers }) {
+        this._clearRoomChat();
+        this._clearRoomMembers();
         this.roomId = roomId;
+        this._setRoomCapacity(maxMembers);
 
         this._setKeyAndQrCode();
 
         this.show();
 
         sessionStorage.setItem('public_room_id', roomId);
+    }
+
+    _sendRoomChat() {
+        const text = this.$chatInput.value.trim();
+        if (this.roomId && text) Events.fire('public-room-chat-send', { roomId: this.roomId, text });
+    }
+
+    _onRoomChat({ roomId, senderId, name, text }) {
+        if (roomId !== this.roomId) return;
+        const entry = document.createElement('p');
+        entry.textContent = `${name}: ${text}`;
+        this.$chatMessages.appendChild(entry);
+        if (this.$chatMessages.childElementCount > 100) this.$chatMessages.firstElementChild.remove();
+        this.$chatMessages.scrollTop = this.$chatMessages.scrollHeight;
+
+        if (senderId === sessionStorage.getItem('peer_id') && this.$chatInput.value.trim() === text) {
+            this.$chatInput.value = '';
+        }
+    }
+
+    _clearRoomChat() {
+        this.$chatMessages.replaceChildren();
+        this.$chatInput.value = '';
+    }
+
+    _setRoomCapacity(maxMembers) {
+        if (!Number.isInteger(maxMembers)) return;
+        this.$roomCapacity.textContent = maxMembers;
     }
 
     _setKeyAndQrCode() {
@@ -1804,14 +1851,8 @@ class PublicRoomDialog extends Dialog {
     }
 
     _onWsConnected() {
-        let roomId = sessionStorage.getItem('public_room_id');
-
-        if (!roomId) return;
-
-        this.roomId = roomId;
-        this._setKeyAndQrCode();
-
-        this._joinPublicRoom(roomId, true);
+        const roomId = sessionStorage.getItem('public_room_id');
+        if (roomId) this._joinPublicRoom(roomId);
     }
 
     _onSubmit(e) {
@@ -1824,51 +1865,68 @@ class PublicRoomDialog extends Dialog {
         this._joinPublicRoom(inputKey);
     }
 
-    _joinPublicRoom(roomId, createIfInvalid = false) {
+    _joinPublicRoom(roomId) {
         roomId = roomId.toLowerCase();
         if (/^[a-z]{5}$/g.test(roomId)) {
             this.roomIdJoin = roomId;
 
             this.inputKeyContainer.focusLastChar();
 
-            Events.fire('join-public-room', {
-                roomId: roomId,
-                createIfInvalid: createIfInvalid
-            });
+            Events.fire('join-public-room', { roomId });
         }
     }
 
     _onPeers(message) {
-        message.peers.forEach(messagePeer => {
-            this._evaluateJoinedPeer(messagePeer.id, message.roomId);
-        });
-    }
+        const isJoinResponse = message.roomId === this.roomIdJoin;
+        if (message.roomType !== 'public-id' || (!isJoinResponse && message.roomId !== this.roomId)) return;
+        this._setRoomCapacity(message.maxMembers);
+        const members = message.self ? [message.self, ...message.peers] : message.peers;
+        this._members = new Map(members.map(member => [member.id, member]));
+        this._renderRoomMembers();
+        if (!isJoinResponse) return;
 
-    _onPeerJoined(message) {
-        this._evaluateJoinedPeer(message.peer.id, message.roomId);
-    }
-
-    _evaluateJoinedPeer(peerId, roomId) {
-        const isInitiatedRoomId = roomId === this.roomId;
-        const isJoinedRoomId = roomId === this.roomIdJoin;
-
-        if (!peerId || !roomId || !(isInitiatedRoomId || isJoinedRoomId)) return;
-
+        if (message.roomId !== this.roomId) this._clearRoomChat();
+        this.roomId = message.roomId;
+        this.roomIdJoin = null;
+        sessionStorage.setItem('public_room_id', this.roomId);
+        this._setKeyAndQrCode();
         this.hide();
+    }
 
-        sessionStorage.setItem('public_room_id', roomId);
+    _onRoomMemberJoined({ roomType, roomId, peer }) {
+        if (roomType !== 'public-id' || roomId !== this.roomId) return;
+        this._members.set(peer.id, peer);
+        this._renderRoomMembers();
+    }
 
-        if (isJoinedRoomId) {
-            this.roomId = roomId;
-            this.roomIdJoin = false;
-            this._setKeyAndQrCode();
-        }
+    _onRoomMemberLeft({ roomType, roomId, peerId }) {
+        if (roomType !== 'public-id' || roomId !== this.roomId) return;
+        if (this._members.delete(peerId)) this._renderRoomMembers();
+    }
+
+    _renderRoomMembers() {
+        const selfId = sessionStorage.getItem('peer_id');
+        const entries = [...this._members.values()].map(member => {
+            const entry = document.createElement('li');
+            const name = member.name.displayName;
+            const suffix = member.id === selfId ? ' ' + Localization.getTranslation('dialogs.public-room-member-you') : '';
+            entry.textContent = name + suffix;
+            return entry;
+        });
+        this.$memberList.replaceChildren(...entries);
+    }
+
+    _clearRoomMembers() {
+        this._members.clear();
+        this._renderRoomMembers();
     }
 
     _onPublicRoomIdInvalid(roomId) {
+        if (roomId === this.roomIdJoin) this.roomIdJoin = null;
         Events.fire('notify-user', Localization.getTranslation("notifications.public-room-id-invalid"));
         if (roomId === sessionStorage.getItem('public_room_id')) {
-            sessionStorage.removeItem('public_room_id');
+            this._cleanUp();
+            if (this.isShown()) this.show();
         }
     }
 
@@ -1876,14 +1934,19 @@ class PublicRoomDialog extends Dialog {
         Events.fire('leave-public-room', this.roomId);
     }
 
-    _onPublicRoomLeft() {
-        let publicRoomId = this.roomId.toUpperCase();
+    _onPublicRoomLeft(roomId = this.roomId, notification = 'notifications.public-room-left') {
+        if (!roomId || (roomId !== this.roomId && roomId !== sessionStorage.getItem('public_room_id'))) return;
         this.hide();
-        this._cleanUp();
-        Events.fire('notify-user', Localization.getTranslation("notifications.public-room-left", null, {publicRoomId: publicRoomId}));
+        this._cleanUp(roomId);
+        Events.fire('notify-user', Localization.getTranslation(notification, null, {publicRoomId: roomId.toUpperCase()}));
     }
 
     show() {
+        this.$createOptions.hidden = Boolean(this.roomId);
+        this.$roomInvite.hidden = !this.roomId;
+        this.$leaveBtn.hidden = !this.roomId;
+        this.$members.hidden = !this.roomId;
+        this.$chat.hidden = !this.roomId;
         this.inputKeyContainer._enableChars();
         super.show();
     }
@@ -1893,8 +1956,11 @@ class PublicRoomDialog extends Dialog {
         super.hide();
     }
 
-    _cleanUp() {
+    _cleanUp(roomId = this.roomId) {
+        if (this.roomIdJoin === roomId) this.roomIdJoin = null;
         this.roomId = null;
+        this._clearRoomMembers();
+        this._clearRoomChat();
         this.inputKeyContainer._cleanUp();
         sessionStorage.removeItem('public_room_id');
         this.$footerBadgePublicRoomDevices.setAttribute('hidden', true);
