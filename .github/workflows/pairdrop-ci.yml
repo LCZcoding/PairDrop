@@ -2,9 +2,9 @@ name: Room CI
 
 on:
   push:
-    branches: [feat/public-room-capacity]
+    branches: [master]
   pull_request:
-    branches: [feat/public-room-capacity]
+    branches: [master]
   workflow_call:
 
 permissions:
@@ -31,3 +31,5 @@ jobs:
         run: npm test
       - name: Check service worker syntax
         run: node --check public/service-worker.js
+      - name: Check deploy script syntax
+        run: bash -n scripts/deploy-pairdrop.sh

@@ -1,0 +1,57 @@
+name: PairDrop Azure deployment
+
+on:
+  workflow_dispatch:
+    inputs:
+      verify_only:
+        description: Check SSH and deployment readiness without restarting
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Room CI
+    if: github.repository == 'LCZcoding/PairDrop' && github.ref == 'refs/heads/master'
+    uses: ./.github/workflows/pairdrop-ci.yml
+
+  deploy:
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    environment: pairdrop-production
+    concurrency:
+      group: pairdrop-azure-production
+      cancel-in-progress: false
+    steps:
+      - name: Run Azure preflight or deploy the tested commit
+        env:
+          SSH_HOST: ${{ vars.PAIRDROP_SSH_HOST }}
+          SSH_PORT: ${{ vars.PAIRDROP_SSH_PORT }}
+          SSH_KNOWN_HOSTS: ${{ vars.PAIRDROP_SSH_KNOWN_HOSTS }}
+          SSH_PRIVATE_KEY: ${{ secrets.PAIRDROP_SSH_PRIVATE_KEY }}
+          VERIFY_ONLY: ${{ inputs.verify_only }}
+        run: |
+          if [[ -z "$SSH_HOST" || -z "$SSH_KNOWN_HOSTS" || -z "$SSH_PRIVATE_KEY" ]]; then
+            echo 'Configure the SSH variables and key in the pairdrop-production environment.' >&2
+            exit 1
+          fi
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf -- "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          remote_command="check $GITHUB_SHA"
+          if [[ "$VERIFY_ONLY" == false ]]; then
+            remote_command=$GITHUB_SHA
+          fi
+          ssh -F /dev/null -i "$ssh_dir/key" -p "${SSH_PORT:-22}" -l pairdrop-deploy \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 \
+            -o ServerAliveInterval=15 -o ServerAliveCountMax=2 \
+            -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null \
+            -o "UserKnownHostsFile=$ssh_dir/known_hosts" -- "$SSH_HOST" "$remote_command"
+      - name: Check the public HTTPS endpoint
+        run: curl --fail --silent --show-error --max-time 8 --output /dev/null https://share.lichangzhuo.xyz/config
